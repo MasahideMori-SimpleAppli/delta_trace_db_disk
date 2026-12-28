@@ -113,6 +113,26 @@ def test_a_connection_that_can_only_read(call):
     assert "only read" in call("undo", commit=1, why="x", level="all") and call.db.commit_id == 1
 
 
+def test_a_dry_run_and_warnings_from_a_query(call):
+    call("save", collection="notes", items=[{"title": "a", "n": 1}, {"title": "b", "n": 2.5}, {"title": "c"}], why="x")
+    q = {"type": "delete", "target": "notes", "queryNode": {"type": "lessThan", "field": "id", "value": 2}}
+    r = call("query", query={"className": "DryRunQuery", "query": q})
+    assert r["dry_run"] and r["would_change"][0]["deleted"] == 2 and call.db.commit_id == 1
+    r = call("query", query={"className": "DryRunQuery", "query": q}, level="read")
+    assert call.db.commit_id == 1, r
+    r = call("query", query={"type": "search", "target": "notes", "queryNode": {"type": "equals", "field": "titel", "value": "a"}})
+    assert 'Did you mean "title"?' in json.dumps(r["warnings"], ensure_ascii=False).replace('\\"', '"')
+    r = call("query", query={"type": "getSchema", "target": "*"})
+    assert r["items"][0]["collection"] == "notes" and call.db.commit_id == 1
+
+
+def test_sorting_integers_and_floats_together(call):
+    """0.5.0 は、整数と小数が混ざった項目で並べ替えると「execute_query ArgumentError」だけを返していた。"""
+    call("save", collection="c", items=[{"n": 2.5}, {"n": 1}, {"n": 3}], why="x")
+    assert [d["n"] for d in call("find", collection="c", sort="n")["items"]] == [1, 2.5, 3]
+    assert [d["n"] for d in call("find", collection="c", sort="-n")["items"]] == [3, 2.5, 1]
+
+
 def test_large_results_are_shortened(call):
     long = "前置き。" * 2000 + "ここに大事な結論がある。" + "後書き。" * 2000
     call("save", collection="notes", items=[{"t": long}, {"t": "結論"}, {"t": "x" * 9000}, {"l": list(range(5000))}], why="x")

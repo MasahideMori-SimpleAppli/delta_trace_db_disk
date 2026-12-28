@@ -72,7 +72,6 @@ final RegExp _joined = RegExp(
   unicode: true,
 );
 final RegExp _oneKanji = RegExp("[$_kanji]", unicode: true);
-final RegExp _edge = RegExp(r"^[.\-_]+|[.\-_]+$");
 
 const double _word = 0.5; // 言葉の一部だけが見つかったとき、これより少なければ無関係とみなす
 const double _loosePoint = 0.9; // 送り仮名か長音だけが違うとき
@@ -260,6 +259,19 @@ class WordGroup extends Target {
   bool may(Has has) => alternatives.any((a) => a.$2.any((w) => w.may(has)));
 }
 
+/// 両端の「.」「-」「_」を除く。正規表現で除くと、これらが長く続く文章で、時間が長さの2乗になる。
+String _trim(String s) {
+  bool mark(int c) => c == 0x2E || c == 0x2D || c == 0x5F;
+  int from = 0, to = s.length;
+  while (from < to && mark(s.codeUnitAt(from))) {
+    from++;
+  }
+  while (from < to && mark(s.codeUnitAt(to - 1))) {
+    to--;
+  }
+  return s.substring(from, to);
+}
+
 /// 文章を、探す言葉に分ける。日本語は言葉の間に空白が無いので、文字の種類で分ける。
 /// 漢字の並び、カタカナの並び、英数字の並びを1語とし、助詞などのひらがなは捨てる。
 List<Target> splitWords(String text) {
@@ -298,7 +310,7 @@ List<Target> splitWords(String text) {
     return c == null ? m[0]! : String.fromCharCode(c.codeUnitAt(0) + 0x60);
   });
   for (final c in _chunk.allMatches(joined)) {
-    final String chunk = c[0]!.replaceAll(_edge, "");
+    final String chunk = _trim(c[0]!);
     final String whole = normalize(chunk);
     if (whole.isEmpty) continue;
     final int n = out.length;

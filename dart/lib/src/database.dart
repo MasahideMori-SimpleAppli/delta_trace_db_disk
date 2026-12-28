@@ -149,7 +149,7 @@ class DeltaTraceDiskDatabase {
   }
 
   static Job _object(Object q, Permissions p, bool allowHistory) =>
-      (w) => w.core.executeQueryObject(Core.parseQuery(q), p, allowHistory);
+      (w) => w.core.executeQueryObject(q, p, allowHistory);
 
   /// (en) Executes a query.
   /// Server side, verify that the call is legitimate before making this call.

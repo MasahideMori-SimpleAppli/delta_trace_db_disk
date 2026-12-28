@@ -656,6 +656,24 @@ void oneSequence(int seed, String root, Count count, {int steps = 60}) {
   add(count, "sequences");
 }
 
+/// 閉じ忘れたファイルが無いことを確かめる。
+void noOpenFiles(String root) {
+  if (!Platform.isLinux) return;
+  final open = [
+    for (final f in Directory("/proc/self/fd").listSync(followLinks: false))
+      if (f is Link) try_(() => f.targetSync()) ?? "",
+  ].where((p) => p.startsWith(root)).toList();
+  if (open.isNotEmpty) throw StateError("Files are still open: $open");
+}
+
+T? try_<T>(T Function() f) {
+  try {
+    return f();
+  } on FileSystemException {
+    return null;
+  }
+}
+
 void run(int seed, double seconds, int stride, Count count) {
   Logger.root.level = Level.OFF;
   final w = Stopwatch()..start();
@@ -664,12 +682,15 @@ void run(int seed, double seconds, int stride, Count count) {
     while (w.elapsedMilliseconds < seconds * 1000) {
       final root = Directory("${tmp.path}/$seed")..createSync();
       oneSequence(seed, root.path, count);
-      root.deleteSync(recursive: true);
+      noOpenFiles(root.path);
+      root.deleteSync(recursive: true); // Windows では、開いたままのファイルがあると失敗する
       seed += stride;
     }
-  } finally {
-    tmp.deleteSync(recursive: true);
+  } catch (_) {
+    print("seed $seed, ${tmp.path}"); // ignore: avoid_print
+    rethrow;
   }
+  tmp.deleteSync(recursive: true);
 }
 
 void main(List<String> args) {

@@ -14,7 +14,7 @@ if errorlevel 1 (echo RESULT package: FAILED >> "%OUT%") else (echo RESULT packa
 cd ..\flutter_example
 echo 2/3 Tests in the desktop application. A window opens and closes by itself.
 call flutter pub get >> "%OUT%" 2>&1
-call flutter test integration_test -d windows >> "%OUT%" 2>&1
+call flutter test integration_test/app_test.dart -d windows >> "%OUT%" 2>&1
 if errorlevel 1 (echo RESULT application: FAILED >> "%OUT%") else (echo RESULT application: OK >> "%OUT%")
 cd ..\dart
 echo 3/3 Benchmark

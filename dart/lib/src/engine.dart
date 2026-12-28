@@ -583,6 +583,7 @@ class Engine {
 
   /// 消せずに残ったファイルの名前を返す。残ったものは、次の機会に消す。
   List<String> collect({Duration limit = const Duration(milliseconds: 50)}) {
+    final w = Stopwatch()..start(); // [limit] は、全部のファイルを合わせた待ち時間
     // 整理が作っている途中のファイルは、まだどこからも指されていないので、終わるまで待つ
     if (_broken != null || _pins > 0 || compacting) return const [];
     final List<Map<String, dynamic>> sps = [...savepoints().values, manifest];
@@ -600,7 +601,7 @@ class Engine {
               int.parse(n.substring(4, 12)) < first ||
           _temp.hasMatch(n);
       if (!old) continue;
-      if (remove(_p(n), limit: limit)) {
+      if (remove(_p(n), limit: limit - w.elapsed)) {
         _signs.forget(_p(n));
       } else {
         left.add(n);

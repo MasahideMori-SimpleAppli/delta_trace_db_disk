@@ -49,6 +49,11 @@ final _lockFile = _k
       ),
       int Function(Pointer<Void>, int, int, int, int, Pointer<Uint8>)
     >('LockFileEx');
+final _unlockFile = _k
+    .lookupFunction<
+      Int32 Function(Pointer<Void>, Uint32, Uint32, Uint32, Pointer<Uint8>),
+      int Function(Pointer<Void>, int, int, int, Pointer<Uint8>)
+    >('UnlockFileEx');
 final _close = _k
     .lookupFunction<Int32 Function(Pointer<Void>), int Function(Pointer<Void>)>(
       'CloseHandle',
@@ -118,6 +123,11 @@ Object? lockFileWindows(String path) {
 }
 
 void unlockFileWindows(Object lock) {
+  final Pointer<Void> h = (lock as _Lock).handle;
   _closer.detach(lock);
-  _close((lock as _Lock).handle);
+  // 閉じるだけだと、ロックが外れるまでに時間がかかることがある
+  final Pointer<Uint8> overlapped = _alloc(_zeroed, 64);
+  _unlockFile(h, 0, _all, _all, overlapped);
+  _free(overlapped);
+  _close(h);
 }

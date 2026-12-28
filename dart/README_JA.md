@@ -105,6 +105,9 @@ Future<void> _reload() async {
 ウィンドウを閉じてアプリが終わるとき、`close()` を呼ばなくても、成功を返した変更は残ります。
 アプリを動かしたまま開き直すときや、フォルダを消すときは、`await db.close()` を呼んでください。
 
+開発中の hot restart では、`close()` を呼ばなくても開き直せます。ただし Windows では、再起動の前に開いていたファイルが残って
+消せないことがあり、その間は `purgeHistory()` が例外になることがあります。アプリを起動し直せば直ります。
+
 ### 例外
 
 クエリの条件に合わないなどの失敗は、結果の `isSuccess` が偽になります。ファイルの問題は例外になります。
@@ -147,6 +150,7 @@ final h = await db.searchHistory(
 
 final u = await db.undo(UndoQuery(1200)); // 1200番の確定による変更だけを戻す
 if (!u.isSuccess) print(u.errorMessage); // 後で変えられていたら、何も変えずに理由を返す
+// コレクションを丸ごと入れ替えた変更を、順番を入れ違えて取り消した後は、戻せるはずの変更も断ることがまれにある（Python版も同じ）
 
 await db.restoreTo(dest, commitId: 1200); // その時点の内容を、別のフォルダに作る
 await db.restoreTo(dest, time: DateTime.now().subtract(const Duration(days: 1)));

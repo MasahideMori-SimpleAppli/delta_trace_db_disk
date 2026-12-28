@@ -381,7 +381,7 @@ void main() {
   });
 
   test("an isolate killed without closing releases the lock", () async {
-    final String path = "${temp()}/db";
+    final String path = "${temp(inUse: true)}/db";
     final port = ReceivePort();
     // hot restart のときのように、開いたまま isolate が無くなる
     final isolate = await Isolate.spawn(_openAndWait, (path, port.sendPort));
@@ -392,7 +392,18 @@ void main() {
     await exit.first;
     final db = await DeltaTraceDiskDatabase.open(path);
     expect((await db.executeQuery(count("a"))).hitCount, 1);
+    // 前の isolate が開いていたファイルは、Windows ではまだ消せないが、書き込みと整理は続けられる
+    await db.executeQuery(
+      add("a", [
+        {"id": -1},
+      ]),
+    );
+    await db.compact(full: true);
     await db.close();
+    final again = await DeltaTraceDiskDatabase.open(path);
+    expect((await again.executeQuery(count("a"))).hitCount, 2);
+    await again.verify();
+    await again.close();
   });
 }
 

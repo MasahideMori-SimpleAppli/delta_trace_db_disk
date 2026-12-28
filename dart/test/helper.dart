@@ -4,10 +4,16 @@ import 'dart:io';
 import "package:delta_trace_db/src/db/util_non_finite.dart";
 import 'package:test/test.dart';
 
-/// 試験が終わると消えるフォルダ。
-String temp() {
+/// 試験が終わると消えるフォルダ。[inUse] が true なら、開いたままのファイルがあって消せなくてもよい。
+String temp({bool inUse = false}) {
   final d = Directory.systemTemp.createTempSync("dtdb_test_");
-  addTearDown(() => d.deleteSync(recursive: true));
+  addTearDown(() {
+    try {
+      d.deleteSync(recursive: true);
+    } on FileSystemException {
+      if (!inUse || !Platform.isWindows) rethrow;
+    }
+  });
   return d.path;
 }
 

@@ -154,6 +154,10 @@ class DirectoryLock {
 
   factory DirectoryLock(String path, Duration timeout) {
     final String name = join(path, "LOCK");
+    // Windows では、強制終了したプロセスのロックが外れるまでに、少し時間がかかることがある
+    if (Platform.isWindows && timeout < const Duration(milliseconds: 300)) {
+      timeout = const Duration(milliseconds: 300);
+    }
     final Stopwatch w = Stopwatch()..start();
     while (true) {
       final Object? lock = Platform.isWindows

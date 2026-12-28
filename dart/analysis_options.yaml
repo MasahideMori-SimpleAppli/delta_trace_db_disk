@@ -1,0 +1,6 @@
+include: package:lints/recommended.yaml
+
+linter:
+  rules:
+    # delta_trace_db の内部の処理（条件判定、集計など）を、そのまま使う。
+    implementation_imports: false

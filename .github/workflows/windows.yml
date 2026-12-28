@@ -1,0 +1,81 @@
+# Windows で、Dart 版の試験と、見本の Flutter アプリの試験を行う。
+#
+# 非公開のリポジトリでは無料枠の時間を使うので、普段の push では動かさない。
+# 動かすのは、このファイルを変えて push したときと、main に入った後に Actions の画面で
+# 「Run workflow」を押したときだけ。
+name: windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dart-version]
+    paths: [".github/workflows/windows.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      FLUTTER_VERSION: "3.50.4"
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Windows version
+        run: |
+          Get-ComputerInfo | Select-Object OsName, OsVersion, OsBuildNumber, CsNumberOfLogicalProcessors | Format-List
+          Get-Volume | Format-Table DriveLetter, FileSystem, Size
+
+      - name: Install Flutter
+        run: |
+          git clone --quiet --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git "$env:RUNNER_TEMP\flutter"
+          "$env:RUNNER_TEMP\flutter\bin" >> $env:GITHUB_PATH
+          & "$env:RUNNER_TEMP\flutter\bin\flutter.bat" config --no-analytics --enable-windows-desktop
+          & "$env:RUNNER_TEMP\flutter\bin\flutter.bat" --version
+
+      - name: Tests of the Dart package
+        working-directory: dart
+        run: |
+          dart pub get
+          dart test
+
+      - name: Longer crash tests
+        working-directory: dart
+        run: |
+          dart compile exe test/kill_processes.dart -o kill.exe
+          dart compile exe test/random_queries.dart -o random.exe
+          .\kill.exe 2 60
+          .\random.exe 2 30
+
+      - name: Tests of the example application
+        if: success() || failure()
+        working-directory: flutter_example
+        run: |
+          flutter pub get
+          flutter test integration_test -d windows
+
+      - name: Release build of the example application
+        if: success() || failure()
+        working-directory: flutter_example
+        run: flutter build windows --release
+
+      - name: Benchmark
+        if: success() || failure()
+        working-directory: dart
+        run: |
+          dart compile exe benchmark/benchmark.dart -o bench.exe
+          .\bench.exe 100000 memory
+          .\bench.exe 100000 disk
+          .\bench.exe 100000 async

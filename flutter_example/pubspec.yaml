@@ -1,0 +1,26 @@
+name: delta_trace_db_disk_example
+description: "delta_trace_db_disk を Windows アプリで使う例"
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.8.1
+
+dependencies:
+  flutter:
+    sdk: flutter
+  delta_trace_db: ^0.10.1
+  delta_trace_db_disk:
+    path: ../dart
+  material_ui: ^1.1.0
+  path_provider: ^2.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  integration_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true

@@ -1,6 +1,6 @@
 # coding: utf-8
 """
-delta_trace_db 0.11 で加わった機能と、0.11.1 までに直された不具合のうち、ディスク保存版で確かめること。
+delta_trace_db 0.11 で加わった機能と、0.11.2 までに直された不具合のうち、ディスク保存版で確かめること。
 結果がインメモリ版と同じことは、compat/ の公開テストと random_queries.py で確かめている。
 """
 import json
@@ -137,6 +137,23 @@ def test_only_what_fits_is_returned(db):
         seen += r.result
         offset = r.next_offset
     assert seen == [{"id": i, "o": {"a": i}} for i in range(1000)]
+
+
+def test_floats_are_counted_as_the_dart_version_writes_them(db):
+    """Dart版の同じ名前の試験と、同じ値。塊に整理する前と後の両方で確かめる。"""
+    nan, inf = float("nan"), float("inf")
+    values = [1e16, -1.5e20, 1e21, 1.5e-5, 1e-6, -1e-7, -0.0, nan, -inf, {"a": [1e16, {"b": 1.5e-10}]}, "1e16"]
+    sizes = [19, 24, 5, 8, 8, 5, 4, 16, 22, 41, 6]
+    add(db, [{"v": v} for v in values])
+    for _ in range(2):
+        total = 2
+        for i, size in enumerate(sizes):
+            total += size + 6 + (i > 0)  # {"v":} と、区切り
+            for b, n in ((total - 1, i), (total, i + 1)):
+                r = db.execute_query(B.get_all(target="c").set_max_result_bytes(b).build())
+                assert (len(r.result), r.is_truncated) == (n, n < len(values)), (values[i], b)
+                assert r.next_offset == (n if 0 < n < len(values) else None)
+        db.compact()
 
 
 def test_schema_and_its_permissions(db):

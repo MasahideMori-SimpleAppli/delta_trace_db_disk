@@ -1,6 +1,6 @@
 # coding: utf-8
 """
-このフォルダは delta_trace_db 0.11.1 の公開テストの複製。
+このフォルダは delta_trace_db 0.11.2 の公開テストの複製。
 import される DeltaTraceDatabase をディスク版に差し替え、テストは書き換えずに実行する。
 """
 import os

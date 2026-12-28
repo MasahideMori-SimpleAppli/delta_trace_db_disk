@@ -29,7 +29,8 @@ NAN, INF = float("nan"), float("inf")
 VALUES = [None, True, False, 0, 1, 1.0, 2, 3.5, -1, "", "a", "ab", "abc", "森", "1", "10.50", "2025-01-02T03:04:05Z",
           "2025-01-02", 2 ** 60, [1, 2], [True, 2], {"k": 1}, {"k": True}, "true", "null", "😀", "\uff21", "x" * 70, "x" * 70 + "y", 1e300, -0.0, "a\"\\\n",
           NAN, INF, -INF, [NAN, 1], [INF], {"k": -INF}, 1e16, 1e-7, 1.7976931348623157e308, {"$float": "x"}, "$float",
-          "取消", "取り消しの森", "サーバ", "サーバー ABC"]
+          "取消", "取り消しの森", "サーバ", "サーバー ABC",
+          -1.5e16, 1.5e-5, -1e-6, 5e-324, {"k": [123456789012345680000.0, 1e21, {"k": -2.5e-7}]}]
 TYPES = [EnumValueType.auto_] * 6 + list(EnumValueType)
 
 
@@ -148,7 +149,7 @@ def query(r, prev):
     if r.random() < .15:
         q.result_fields = r.sample(NAMES, r.randrange(1, 4))
     if r.random() < .15:
-        q.max_result_bytes = r.choice([0, 2, 30, 60, 100, 200, 500, 5000])
+        q.max_result_bytes = r.choice([0, 2, 30, 60, 100, 200, 500, 5000, r.randrange(600), r.randrange(600)])
     return q
 
 

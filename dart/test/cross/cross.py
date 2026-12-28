@@ -258,12 +258,7 @@ def main(kind, mode, driver, seed, seconds):
     random_queries.VALUES[random_queries.VALUES.index("😀")] = "å"
     # int_ で比べるとき、64ビットを超える小数は、Dart では全て同じ整数になる
     random_queries.VALUES[random_queries.VALUES.index(1.7976931348623157e308)] = 1e300
-    # 1e16 と 1e-7 は、JSON での書き方（文字数）が言語で違うので、maxResultBytes で省かれる数も違う
-    sized = seed % 2 == 0
-    if sized:
-        for a, b in ((1e16, 1e15), (1e-7, 0.25)):
-            random_queries.VALUES[random_queries.VALUES.index(a)] = b
-    make, small_sizes = random_queries.query, random_queries.small_sizes
+    small_sizes = random_queries.small_sizes
 
     def sizes(r):
         small_sizes(r)
@@ -271,13 +266,6 @@ def main(kind, mode, driver, seed, seconds):
 
     random_queries.small_sizes = sizes
 
-    def query(r, prev):
-        q = make(r, prev)
-        if not sized:
-            q.max_result_bytes = None
-        return q
-
-    random_queries.query = query
     if kind == "extra":
         import random_extra
         random_extra.small_sizes = sizes

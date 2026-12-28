@@ -26,6 +26,7 @@ final List<dynamic> values = [
   ...["10.50", "2025-01-02T03:04:05Z", "2025-01-02", 1 << 60, "true", "null"],
   ...["😀", "\uff21", "x" * 70, "${"x" * 70}y", 1e300, -0.0, "a\"\\\n"],
   ...[1e16, 1e-7, 1.7976931348623157e308, r"$float", nan, inf, -inf],
+  ...[-1.5e16, 1.5e-5, -1e-6, 5e-324],
   ...["取消", "取り消しの森", "サーバ", "サーバー ABC", 9007199254740993, 9007199254740992.0],
   [1, 2],
   [true, 2],
@@ -35,6 +36,13 @@ final List<dynamic> values = [
   [inf],
   {"k": -inf},
   {r"$float": "x"},
+  {
+    "k": [
+      123456789012345680000.0,
+      1e21,
+      {"k": -2.5e-7},
+    ],
+  },
 ];
 const List<EnumValueType> valueTypes = [
   ...[EnumValueType.auto_, EnumValueType.auto_, EnumValueType.auto_],
@@ -299,7 +307,8 @@ Query query(Random r, List<Item> prev, [Cause? cause]) {
     q.resultFields = ([...names]..shuffle(r)).sublist(0, r.range(1, 4));
   }
   if (r.p(.15)) {
-    q.maxResultBytes = r.of([0, 2, 30, 60, 100, 200, 500, 5000]);
+    final int n = r.nextInt(600);
+    q.maxResultBytes = r.of([0, 2, 30, 60, 100, 200, 500, 5000, n, n]);
   }
   return q;
 }

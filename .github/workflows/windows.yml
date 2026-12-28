@@ -1,6 +1,6 @@
 # Windows で、Dart 版の試験と、見本の Flutter アプリの試験を行う。
 #
-# 非公開のリポジトリでは無料枠の時間を使うので、普段の push では動かさない。
+# 時間がかかるので、普段の push では動かさない。
 # 動かすのは、このファイルを変えて push したときと、main に入った後に Actions の画面で
 # 「Run workflow」を押したときだけ。
 name: windows
@@ -8,7 +8,7 @@ name: windows
 on:
   workflow_dispatch:
   push:
-    branches: [follow-0.11.1]
+    branches: [follow-0.11.2]
     paths: [".github/workflows/windows.yml"]
 
 permissions:

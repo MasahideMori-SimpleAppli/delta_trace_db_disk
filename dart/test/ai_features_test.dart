@@ -1,4 +1,4 @@
-/// delta_trace_db 0.11 で加わった機能と、0.11.1 までに直された不具合のうち、ディスク保存版で確かめること。
+/// delta_trace_db 0.11 で加わった機能と、0.11.2 までに直された不具合のうち、ディスク保存版で確かめること。
 /// 結果がインメモリ版と同じことは、compat/ の公開テストと random_queries.dart で確かめている。
 library;
 
@@ -231,6 +231,43 @@ void main() {
           "o": {"a": i},
         },
     ]);
+  });
+
+  test("doubles are counted the same as in the Python version", () {
+    // Python版の同じ名前の試験と、同じ値。塊に整理する前と後の両方で確かめる。
+    final List<dynamic> values = [
+      ...[1e16, -1.5e20, 1e21, 1.5e-5, 1e-6, -1e-7, -0.0],
+      ...[double.nan, double.negativeInfinity],
+      {
+        "a": [
+          1e16,
+          {"b": 1.5e-10},
+        ],
+      },
+      "1e16",
+    ];
+    const sizes = [19, 24, 5, 8, 8, 5, 4, 16, 22, 41, 6];
+    add(db, [
+      for (final v in values) {"v": v},
+    ]);
+    for (int k = 0; k < 2; k++) {
+      int total = 2;
+      for (int i = 0; i < sizes.length; i++) {
+        total += sizes[i] + 6 + (i > 0 ? 1 : 0); // {"v":} と、区切り
+        for (final (b, n) in [(total - 1, i), (total, i + 1)]) {
+          final r = db.executeQuery(
+            RawQueryBuilder.getAll(target: "c").setMaxResultBytes(b).build(),
+          );
+          final bool cut = n < values.length;
+          expect(
+            (r.result.length, r.isTruncated, r.nextOffset),
+            (n, cut, cut && n > 0 ? n : null),
+            reason: "${values[i]} $b",
+          );
+        }
+      }
+      db.compact();
+    }
   });
 
   test("the schema and its permissions", () {

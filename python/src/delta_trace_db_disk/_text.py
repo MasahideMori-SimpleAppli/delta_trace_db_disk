@@ -12,11 +12,8 @@ import operator
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from delta_trace_db.db.util_text import _BAR, _CHUNK, _KANJI, _KATA, _HIRA, _LATIN, _LOOSE, _OKURI, _ONE_KANJI, \
-    _TOKEN, _TWO, _WORD, _has_kata, _has_width, _pairs, normalize
-
-# 漢字の並びの途中からは調べない。調べると、漢字だけの長い文章で、時間が長さの2乗になる
-_COMPOUND = re.compile(f"(?<![{_KANJI}])[{_KANJI}]+(?:[{_OKURI}][{_KANJI}]+)+[{_OKURI}]?")
+from delta_trace_db.db.util_text import _BAR, _CHUNK, _COMPOUND, _KANJI, _KATA, _HIRA, _LATIN, _LOOSE, _OKURI, \
+    _ONE_KANJI, _TOKEN, _TWO, _WORD, _has_kata, _has_width, _pairs, normalize
 
 
 def normalize_all(docs: List[str]) -> Tuple[List[str], str]:

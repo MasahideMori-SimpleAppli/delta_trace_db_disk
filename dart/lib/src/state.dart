@@ -7,6 +7,8 @@ library;
 import 'dart:collection';
 import 'dart:typed_data';
 
+import 'package:delta_trace_db/delta_trace_db.dart' show FieldUpdate;
+
 import 'errors.dart';
 import 'files.dart';
 import 'format.dart';
@@ -422,6 +424,7 @@ Map<int, Item> readRows(
   Iterable<int> seqs, {
   Set<String>? fields,
   bool shared = false,
+  bool exact = false,
 }) {
   final Map<int, Item> got = {};
   final Map<int, List<int>> groups = {};
@@ -447,7 +450,7 @@ Map<int, Item> readRows(
     final Files files = base.files!;
     if (part.length * 12 > (ref[6] as int)) {
       // 多ければ、塊ごと読むほうが速い
-      final Chunk c = patched(files, ref, fields);
+      final Chunk c = patched(files, ref, fields, exact);
       final Set<int> want = {...part};
       for (int k = 0; k < c.length; k++) {
         if (want.contains(c.seqs[k])) got[c.seqs[k]] = c.items[k];
@@ -547,6 +550,12 @@ class Tx {
 
   Col? col(String name) =>
       cols.containsKey(name) ? cols[name] : state.cols[name];
+
+  /// 全てのコレクションの名前。
+  List<String> get names => [
+    for (final n in {...state.cols.keys, ...cols.keys})
+      if (col(n) != null) n,
+  ];
 
   Col write(String name) {
     final Col? c = cols[name];

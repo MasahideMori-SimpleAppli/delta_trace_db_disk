@@ -117,9 +117,10 @@ class DeltaTraceDiskDatabaseSync {
   }) {
     final Object q = Core.parseQuery(query);
     if (q is Query) {
-      return executeQuery<dynamic>(
-        q,
-        collectionPermissions: collectionPermissions,
+      final warnings = Core.unknownKeys(query, q);
+      return Core.addWarnings(
+        executeQuery<dynamic>(q, collectionPermissions: collectionPermissions),
+        warnings,
       );
     }
     return _write(
@@ -148,6 +149,14 @@ class DeltaTraceDiskDatabaseSync {
     TransactionQuery q, {
     Map<String, Permission>? collectionPermissions,
   }) => _write(() => _core.executeTransactionQuery(q, collectionPermissions));
+
+  /// (en) See DeltaTraceDiskDatabase.executeDryRun.
+  ///
+  /// (ja) DeltaTraceDiskDatabase.executeDryRun を参照してください。
+  DryRunResult executeDryRun(
+    DryRunQuery q, {
+    Map<String, Permission>? collectionPermissions,
+  }) => _core.executeDryRun(q, collectionPermissions);
 
   /// (en) Registers a callback that is called after a change of the collection
   /// has been saved. See DeltaTraceDiskDatabase.

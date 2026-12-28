@@ -34,12 +34,12 @@ Object op(int k) {
     ).build();
   }
   if (k % 11 == 0) {
-    return ExtraQuery.patch(
+    return RawQueryBuilder.patch(
       target: "c1",
       queryNode: FieldGreaterThanOrEqual("k", k - 40),
       updates: [FieldUpdate(EnumFieldUpdateType.set_, "p", value: k)],
       mustAffectAtLeastOne: false,
-    );
+    ).build();
   }
   return TransactionQuery(
     queries: [
@@ -109,7 +109,7 @@ class Model {
     }
     _before = undoes(k + 1) ? db.toDict() : null;
     Object q = op(k);
-    if (q is ExtraQuery) {
+    if (q is Query && q.type == EnumQueryType.patch) {
       // 同じ変更を、インメモリ版にもある種類で行う
       q = RawQueryBuilder.update(
         target: q.target,
@@ -131,7 +131,7 @@ DeltaTraceDiskDatabaseSync checkCaches(DeltaTraceDiskDatabaseSync db) {
   final data = db.collectionToDict("c1")?["data"] as List?;
   if (data != null) {
     final found = db.executeQuery(
-      ExtraQuery.searchText(target: "c1", text: "あ"),
+      RawQueryBuilder.searchText(target: "c1", text: "あ").build(),
     );
     final int want = data.where((d) => (d["t"] ?? "").contains("あ")).length;
     if (found.hitCount != want) {

@@ -122,7 +122,7 @@ class DeltaTraceDiskDatabase {
   /// (ja) 型を問わずにクエリを実行します。
   /// サーバーサイドでは、この呼び出しの前に正規の呼び出しであるかどうかの検証を行ってください。
   ///
-  /// * [query] : Query, ExtraQuery, TransactionQuery, HistoryQuery, UndoQuery,
+  /// * [query] : Query, TransactionQuery, DryRunQuery, HistoryQuery, UndoQuery,
   /// or a Map made with toDict of one of them.
   /// * [collectionPermissions] : Collection level operation permissions for
   /// the executing user. If this is null then everything is allowed.
@@ -139,7 +139,10 @@ class DeltaTraceDiskDatabase {
   }) async {
     final QueryExecutionResult r = await _client.run(
       _object(query, collectionPermissions, allowHistory),
-      write: query is! HistoryQuery && !(query is Query && isRead(query)),
+      write:
+          query is! HistoryQuery &&
+          query is! DryRunQuery &&
+          !(query is Query && isRead(query)),
     );
     if (r is QueryResult) _dropListeners(r);
     return r;
@@ -200,6 +203,29 @@ class DeltaTraceDiskDatabase {
 
   static Job _transaction(TransactionQuery q, Permissions p) =>
       (w) => w.core.executeTransactionQuery(q, p);
+
+  /// (en) Returns what the query would change, without changing the database.
+  /// The result is the same as that of the real execution. Listeners are not
+  /// called, serial numbers are not consumed, and nothing is written to the
+  /// disk. The same permissions as for the real execution are required. The
+  /// changed items are returned only if the user can search the collection.
+  /// A HistoryQuery or an UndoQuery cannot be checked.
+  ///
+  /// (ja) データベースを変えずに、クエリで何が変わるかを返します。
+  /// 結果は、本当に実行した場合と同じです。リスナーは呼ばれず、連番も進まず、ディスクにも書きません。
+  /// 必要な権限は、本当に実行する場合と同じです。変わる要素は、利用者がコレクションを検索できる
+  /// 場合だけ返します。HistoryQuery と UndoQuery は、試し実行できません。
+  ///
+  /// * [q] : The query to check.
+  /// * [collectionPermissions] : Collection level operation permissions for
+  /// the executing user. If this is null, everything is allowed.
+  Future<DryRunResult> executeDryRun(
+    DryRunQuery q, {
+    Map<String, Permission>? collectionPermissions,
+  }) => _client.run(_dryRun(q, collectionPermissions));
+
+  static Job _dryRun(DryRunQuery q, Permissions p) =>
+      (w) => w.core.executeDryRun(q, p);
 
   // ------------------------------------------------------------ リスナー
   /// (en) Registers a callback that is called after a change of the collection

@@ -114,13 +114,13 @@ void main() {
     expect(jsonEncode(memory.toDict()), jsonEncode(m.toDict()));
 
     final r = await db.executeQueryObject(
-      ExtraQuery.patch(
+      RawQueryBuilder.patch(
         target: "a",
         queryNode: FieldEquals("id", 0),
         updates: [FieldUpdate(EnumFieldUpdateType.set_, "z", value: 1)],
-      ),
+      ).build(),
     );
-    expect(r, isA<ExtraQueryResult>());
+    expect(r, isA<QueryResult>());
     final h = await db.searchHistory(HistoryQuery(target: "a", who: "u"));
     expect(h.commits.single["cause"]["what"], "a");
     expect((await db.undo(UndoQuery(db.commitId))).isSuccess, true);

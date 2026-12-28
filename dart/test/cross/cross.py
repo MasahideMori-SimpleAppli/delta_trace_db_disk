@@ -22,7 +22,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."
 sys.path[:0] = [os.path.join(ROOT, "python", "src"), os.path.join(ROOT, "python", "tests")]
 
 import delta_trace_db_disk as disk
-from delta_trace_db import Cause, TransactionQuery
+from delta_trace_db import Cause, UtilQuery
 from delta_trace_db.db.util_non_finite import UtilNonFinite
 
 Python = disk.DeltaTraceDiskDatabase
@@ -118,7 +118,9 @@ class Dart:
             self.listeners[n]()
         r = out["result"]
         message(r)
-        for i in r.get("results", ()):
+        if r["className"] == "DryRunResult":
+            message(r["result"])
+        for i in r.get("results", r.get("result", {}).get("results", ()) if r["className"] == "DryRunResult" else ()):
             message(i)
         return Result(r)
 
@@ -164,8 +166,7 @@ class Dart:
         for h in self._("history", start=start, end=end):
             q = h["query"]
             if q is not None:
-                q = disk.queries.query_from_dict(q) if q["className"] == "Query" else TransactionQuery(
-                    [disk.queries.query_from_dict(i) for i in q["queries"]])
+                q = UtilQuery.convert_from_json(q)
             yield disk.HistoryEntry(h["commitId"], datetime.fromisoformat(h["time"]), q, h["kind"], h["queryVersion"],
                                     h["undoOf"], Cause.from_dict(h["cause"]) if h["cause"] else None)
 
@@ -255,6 +256,11 @@ def main(kind, mode, driver, seed, seconds):
     random_queries.DeltaTraceDiskDatabase = cls
     # 絵文字と全角文字の前後は、インメモリ版でも Python と Dart で違う（コードポイント順と UTF-16 順）
     random_queries.VALUES[random_queries.VALUES.index("😀")] = "å"
+    # 1e16 と 1e-7 は、JSON での書き方（文字数）が言語で違うので、maxResultBytes で省かれる数も違う
+    sized = seed % 2 == 0
+    if sized:
+        for a, b in ((1e16, 1e15), (1e-7, 0.25)):
+            random_queries.VALUES[random_queries.VALUES.index(a)] = b
     make, small_sizes = random_queries.query, random_queries.small_sizes
 
     def sizes(r):
@@ -266,6 +272,8 @@ def main(kind, mode, driver, seed, seconds):
     def query(r, prev):
         # Python では、同じ NaN のオブジェクトどうしが等しい扱いになることがあり、JSON を通すと変わる
         q = make(r, prev)
+        if not sized:
+            q.max_result_bytes = None
         if q.skip_duplicate_keys and "NaN" in json.dumps(q.to_dict()):
             q.skip_duplicate_keys = None
         if q.merge_query_params is not None:

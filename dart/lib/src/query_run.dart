@@ -13,13 +13,17 @@ import 'package:delta_trace_db/delta_trace_db.dart';
 import 'package:delta_trace_db/src/db/util_duplicate.dart';
 import 'package:delta_trace_db/src/db/util_mask.dart';
 import 'package:delta_trace_db/src/db/util_non_finite.dart';
+import 'package:delta_trace_db/src/db/util_result.dart';
+import 'package:delta_trace_db/src/db/util_schema.dart';
 import 'package:delta_trace_db/src/dsl/merge_source_index.dart';
 import 'package:delta_trace_db/src/query/aggregate/util_group.dart';
+import 'package:delta_trace_db/src/query/util_compare.dart';
 import 'package:delta_trace_db/src/query/util_field.dart';
+import 'package:delta_trace_db/src/query/util_warning.dart';
 
 import 'errors.dart';
 import 'format.dart';
-import 'queries.dart';
+import 'log_index.dart' show opSeqs;
 import 'sizes.dart';
 import 'state.dart';
 import 'text.dart';
@@ -32,7 +36,9 @@ bool isRead(Query q) => switch (q.type) {
   EnumQueryType.getAll ||
   EnumQueryType.count ||
   EnumQueryType.aggregate ||
-  EnumQueryType.getKeys => true,
+  EnumQueryType.getKeys ||
+  EnumQueryType.getSchema ||
+  EnumQueryType.searchText => true,
   _ => false,
 };
 
@@ -242,10 +248,11 @@ Iterable<Chunk> _batches(
   List<int> seqs, {
   Fields fields,
   bool shared = false,
+  bool exact = false,
 }) sync* {
   for (int i = 0; i < seqs.length; i += batchRows) {
     final part = seqs.sublist(i, math.min(i + batchRows, seqs.length));
-    final got = readRows(c, part, fields: fields, shared: shared);
+    final got = readRows(c, part, fields: fields, shared: shared, exact: exact);
     yield Chunk.of([
       for (final s in part)
         if (got[s] case final Item d) Row(s, d),
@@ -297,9 +304,104 @@ List<Item> _sorted(AbstractSort? s, List<Item> items) {
   return out;
 }
 
-/// offset、startAfter、endBefore、limit を適用し、残った要素だけを読む。
+/// 要素を、必要になった分だけ、少しずつ読むリスト。
+class _Lazy extends ListBase<Item> {
+  final Col c;
+  final List<int> seqs;
+  final Fields fields;
+  int _start = 0;
+  List<Item> _part = const [];
+  int _size = 20;
+
+  _Lazy(this.c, this.seqs, this.fields);
+
+  @override
+  int get length => seqs.length;
+
+  @override
+  set length(int _) => throw UnsupportedError("Read only.");
+
+  @override
+  Item operator [](int i) {
+    if (i < _start || i >= _start + _part.length) {
+      final bool back = i < _start || _part.isEmpty && i == length - 1;
+      final int from = back ? math.max(i + 1 - _size, 0) : i;
+      final int to = back ? i + 1 : math.min(i + _size, length);
+      _part = [
+        for (final chunk in _batches(
+          c,
+          seqs.sublist(from, to),
+          fields: fields,
+          shared: true,
+          exact: true,
+        ))
+          ...chunk.items,
+      ];
+      _start = from;
+      _size = math.min(_size * 4, batchRows);
+    }
+    return _part[i - _start];
+  }
+
+  @override
+  void operator []=(int i, Item _) => throw UnsupportedError("Read only.");
+}
+
+/// 要素を [seqs] の順に読み、(返す分, maxResultBytes のために省いたか) を返す。
+/// resultFields の項目だけを読む。
+(List<Item>, bool) _rows(Query q, Col c, List<int> seqs) =>
+    q.resultFields == null && q.maxResultBytes == null
+    ? (bodies(c, seqs), false)
+    : UtilResult.toRows(q, _Lazy(c, seqs, topsOf(q.resultFields?.toSet())));
+
+/// もう読んである要素の、(返す分, maxResultBytes のために省いたか)
+(List<Item>, bool) _limited(Query q, List<Item> items) =>
+    q.resultFields == null && q.maxResultBytes == null
+    ? (items, false)
+    : UtilResult.toRows(q, items);
+
+/// getSchema が調べる要素。
+class _Items extends ListBase<Item> {
+  final Col c;
+  List<int>? _seqs;
+  late final Iterator<Chunk> _source = scan(c).iterator;
+  int _start = 0;
+  List<Item> _part = const [];
+
+  _Items(this.c, int? limit) {
+    // 一部だけを調べるときは、調べる要素だけを読む
+    if (limit != null && limit >= 0 && limit * scanPerLookup < c.length) {
+      _seqs = match(c, null, keep: false).seqs;
+    }
+  }
+
+  @override
+  int get length => c.length;
+
+  @override
+  set length(int _) => throw UnsupportedError("Read only.");
+
+  /// 前から順に読むことだけができる。
+  @override
+  Item operator [](int i) {
+    if (_seqs case final seqs?) {
+      return readRows(c, [seqs[i]], shared: true)[seqs[i]]!;
+    }
+    while (i >= _start + _part.length) {
+      _start += _part.length;
+      _source.moveNext();
+      _part = _source.current.items;
+    }
+    return _part[i - _start];
+  }
+
+  @override
+  void operator []=(int i, Item _) => throw UnsupportedError("Read only.");
+}
+
+/// offset、startAfter、endBefore、limit を適用し、残った要素の番号を返す。
 /// 結果は UtilPaging と同じ。ページの位置を決められなければ null
-List<Item>? _page(Query q, Col c, Chunk found) {
+List<int>? _page(Query q, Col c, Chunk found) {
   List<int> seqs = found.seqs;
   List<Item> items = found.items;
   if (q.sortObj != null) {
@@ -340,7 +442,7 @@ List<Item>? _page(Query q, Col c, Chunk found) {
           : seqs.sublist(0, limit);
     }
   }
-  return bodies(c, seqs);
+  return seqs;
 }
 
 /// [cursor] と同じ内容の、最初の要素の位置。無ければ -1
@@ -462,18 +564,38 @@ bool _hasNaN(dynamic v) => switch (v) {
 };
 
 // ---------------------------------------------------------------- 入口
-/// 1つのクエリの実行。[tx] が null なら、読み取りだけ。
-class QueryRun<T> {
+/// クエリから見える状態。[tx] が null なら、読み取りだけ。
+class View {
   final Col? Function(String name) col;
-  final Tx? _tx;
+
+  /// 全てのコレクションの名前。
+  final Iterable<String> Function() names;
+  final Tx? tx;
+
+  View.read(Map<String, Col> cols)
+    : col = ((name) => cols[name]),
+      names = (() => cols.keys),
+      tx = null;
+
+  View.write(Tx this.tx) : col = tx.col, names = (() => tx.names);
+}
+
+/// 許可された1つのクエリの実行。
+class QueryRun<T> {
+  final View view;
   final Query q;
 
   /// 内容が変わったコレクションの名前を加える。
   final List<String> changed;
 
-  QueryRun(this.col, this._tx, this.q, this.changed);
+  /// getSchema で返す範囲を決めるために使う。
+  final Map<String, Permission>? permissions;
 
-  Tx get tx => _tx!;
+  QueryRun(this.view, this.q, this.changed, this.permissions);
+
+  Tx get tx => view.tx!;
+
+  Col? col(String name) => view.col(name);
 
   QueryResult<T> _result({
     List<Item> rows = const [],
@@ -481,14 +603,20 @@ class QueryRun<T> {
     int updated = 0,
     int hit = 0,
     String? error,
+    bool cut = false,
+    int? next,
     List<double>? scores,
-  }) => resultOf<T>(
-    q,
-    error: error,
-    rows: rows,
-    length: length,
-    updated: updated,
-    hit: hit,
+  }) => QueryResult<T>(
+    isSuccess: error == null,
+    target: q.target,
+    type: q.type,
+    result: [...rows],
+    dbLength: length,
+    updateCount: updated,
+    hitCount: hit,
+    errorMessage: error,
+    isTruncated: cut,
+    nextOffset: next,
     scores: scores,
   );
 
@@ -523,7 +651,6 @@ class QueryRun<T> {
 
   QueryResult<T> _run(List<Item>? items) {
     final Query q = this.q;
-    if (q is ExtraQuery) return _extra(q);
     switch (q.type) {
       case EnumQueryType.add:
       case EnumQueryType.addCsv:
@@ -531,8 +658,12 @@ class QueryRun<T> {
       case EnumQueryType.clearAdd:
       case EnumQueryType.clearAddCsv:
         return _clearAdd(items!);
+      case EnumQueryType.upsert:
+        return _upsert();
       case EnumQueryType.merge:
         return _merge();
+      case EnumQueryType.getSchema:
+        return _getSchema();
       default:
     }
     final Col? c = col(q.target);
@@ -568,14 +699,20 @@ class QueryRun<T> {
           final String name = q.startAfter != null ? "startAfter" : "endBefore";
           return _result(length: n, error: "The item of $name was not found");
         }
-        return _result(rows: page, length: n, hit: found.length);
-      case EnumQueryType.searchOne:
-        final found = match(c, node(), one: true, keep: false);
+        final (rows, cut) = _rows(q, c, page);
         return _result(
-          rows: bodies(c, found.seqs),
+          rows: rows,
+          cut: cut,
+          next: UtilResult.nextOffset(q, rows.length, found.length),
           length: n,
           hit: found.length,
         );
+      case EnumQueryType.searchOne:
+        final found = match(c, node(), one: true, keep: false);
+        final (rows, cut) = _rows(q, c, found.seqs);
+        return _result(rows: rows, cut: cut, length: n, hit: found.length);
+      case EnumQueryType.searchText:
+        return _searchText(c);
       case EnumQueryType.getKeys:
         final Set<String> keys = {};
         for (final chunk in scan(c)) {
@@ -599,6 +736,9 @@ class QueryRun<T> {
       case EnumQueryType.delete:
       case EnumQueryType.deleteOne:
         return _delete(c.copy(), node());
+      case EnumQueryType.patch:
+      case EnumQueryType.patchOne:
+        return _patch(c.copy(), node());
       default:
         return _rewrite(c.copy());
     }
@@ -630,8 +770,10 @@ class QueryRun<T> {
     _setSerials(items, c.serial, c.serial);
     append(tx, q.target, items);
     if (items.isNotEmpty) changed.add(q.target);
+    final (rows, cut) = _limited(q, q.returnData ? items : const []);
     return _result(
-      rows: q.returnData ? items : const [],
+      rows: rows,
+      cut: cut,
       length: n + items.length,
       updated: items.length,
     );
@@ -651,8 +793,10 @@ class QueryRun<T> {
     _setSerials(items, q.resetSerial ? 0 : old, old);
     append(tx, q.target, items);
     changed.add(q.target);
+    final (rows, cut) = _limited(q, q.returnData ? items : const []);
     return _result(
-      rows: q.returnData ? items : const [],
+      rows: rows,
+      cut: cut,
       length: items.length,
       updated: n + items.length,
       hit: n,
@@ -714,8 +858,10 @@ class QueryRun<T> {
       out = _sorted(q.sortObj, out);
       changed.add(q.target);
     }
+    final (rows, cut) = _limited(q, out);
     return _result(
-      rows: out,
+      rows: rows,
+      cut: cut,
       length: c.length,
       updated: seqs.length,
       hit: seqs.length,
@@ -726,16 +872,19 @@ class QueryRun<T> {
     final bool one = q.type == EnumQueryType.deleteOne;
     final List<int> seqs = match(c, node, one: one, keep: false).seqs;
     List<Item> out = const [];
+    bool cut = false;
     if (seqs.isNotEmpty) {
       if (q.returnData) {
-        out = bodies(c, seqs);
-        if (!one) out = _sorted(q.sortObj, out);
+        (out, cut) = one || q.sortObj == null
+            ? _rows(q, c, seqs)
+            : _limited(q, _sorted(q.sortObj, bodies(c, seqs)));
       }
       tx.run(["del", q.target, seqs]);
       changed.add(q.target);
     }
     return _result(
       rows: out,
+      cut: cut,
       length: c.length - seqs.length,
       updated: seqs.length,
       hit: seqs.length,
@@ -827,7 +976,8 @@ class QueryRun<T> {
       }
     }
     if (count > 0) changed.add(q.target);
-    return _result(rows: out, length: n, updated: count, hit: count);
+    final (rows, cut) = _limited(q, out);
+    return _result(rows: rows, cut: cut, length: n, updated: count, hit: count);
   }
 
   QueryResult<T> _copyCollection(Col? c) {
@@ -942,11 +1092,11 @@ class QueryRun<T> {
         q.groupBy ?? [],
         q.aggregations ?? [],
       );
-      return _result(
-        rows: q.groupBy == null ? r : _sorted(q.sortObj, r),
-        length: c.length,
-        hit: found.length,
+      final (rows, cut) = _limited(
+        q,
+        q.groupBy == null ? r : _sorted(q.sortObj, r),
       );
+      return _result(rows: rows, cut: cut, length: c.length, hit: found.length);
     } on ArgumentError catch (e) {
       return _result(
         length: c.length,
@@ -1004,47 +1154,74 @@ class QueryRun<T> {
     );
   }
 
-  // ------------------------------------------------------------ 追加した種類
-  QueryResult<T> _extra(ExtraQuery q) {
-    if (q.extraType == EnumExtraQueryType.upsert) return _upsert(q);
-    final Col? c = col(q.target);
-    if (q.extraType == EnumExtraQueryType.searchText) {
-      return c == null ? _result(length: 0, scores: []) : _searchText(q, c);
+  // ------------------------------------------------------------ 概要
+  /// 値の例は、利用者がコレクションを検索できる場合だけ含める。
+  QueryResult<T> _getSchema() {
+    final p = permissions;
+    final List<(String, Col)> cols = [
+      for (final n in q.target == "*" ? [...view.names()] : [q.target])
+        if (q.target != "*" ||
+            p == null ||
+            (p[n]?.allows.contains(EnumQueryType.getSchema) ?? false))
+          if (col(n) case final Col c) (n, c),
+    ];
+    final (rows, cut) = UtilResult.toRows(q, [
+      for (final (n, c) in cols)
+        UtilSchema.collect(
+          n,
+          _Items(c, q.limit),
+          q.limit,
+          p == null || UtilQuery.canRead(n, p),
+        ),
+    ]);
+    int length = 0;
+    for (final (_, c) in cols) {
+      length += c.length;
     }
-    return c == null ? _result(length: 0) : _patch(q, c.copy());
+    return _result(rows: rows, cut: cut, length: length, hit: length);
   }
 
-  QueryResult<T> _patch(ExtraQuery q, Col c) {
+  // ------------------------------------------------------------ patch、upsert、searchText
+  QueryResult<T> _patch(Col c, QueryNode? node) {
+    final List<FieldUpdate> updates = q.updates!;
     final List<int> seqs = match(
       c,
-      q.queryNode,
-      one: q.extraType == EnumExtraQueryType.patchOne,
+      node,
+      one: q.type == EnumQueryType.patchOne,
       keep: false,
     ).seqs;
     final List<Item> out = [];
     for (int i = 0; i < seqs.length; i += batchRows) {
       final part = seqs.sublist(i, math.min(i + batchRows, seqs.length));
       try {
-        out.addAll(tx.patch(q.target, part, q.updates!, q.returnData));
+        out.addAll(tx.patch(q.target, part, updates, q.returnData));
       } on ArgumentError catch (e) {
         return _result(length: c.length, error: "${e.message}");
       }
     }
     if (seqs.isNotEmpty) changed.add(q.target);
+    final (rows, cut) = _limited(q, out);
     return _result(
-      rows: out,
+      rows: rows,
+      cut: cut,
       length: c.length,
       updated: seqs.length,
       hit: seqs.length,
     );
   }
 
-  QueryResult<T> _upsert(ExtraQuery q) {
+  QueryResult<T> _upsert() {
     Col? c = col(q.target);
     final int n = c?.length ?? 0;
-    final List<Item> items = _copyItems(q.addData!);
     final List<String> matchKeys = q.matchKeys!;
     final String? serialKey = q.serialKey;
+    final List<Item> items = _copyItems(q.addData!);
+    if (serialKey != null && matchKeys.contains(serialKey)) {
+      return _result(
+        length: n,
+        error: "matchKeys must not contain the serialKey.",
+      );
+    }
     if (serialKey != null && items.any((d) => !d.containsKey(serialKey))) {
       return _result(length: n, error: "The target serialKey does not exist");
     }
@@ -1112,9 +1289,14 @@ class QueryRun<T> {
       tx.put(q.target, seqs, [for (final s in seqs) old[s]!]);
     }
     append(tx, q.target, fresh);
-    changed.add(q.target);
+    if (done.isNotEmpty) changed.add(q.target);
+    final (rows, cut) = _limited(
+      q,
+      q.returnData ? done.values.toList() : const [],
+    );
     return _result(
-      rows: q.returnData ? done.values.toList() : const [],
+      rows: rows,
+      cut: cut,
       length: n + fresh.length,
       updated: old.length + fresh.length,
       hit: old.length,
@@ -1122,7 +1304,10 @@ class QueryRun<T> {
   }
 
   /// 言葉で探す。点は、条件に合う全ての要素の中での珍しさで決まる。
-  QueryResult<T> _searchText(ExtraQuery q, Col c) {
+  QueryResult<T> _searchText(Col c) {
+    if ((q.offset ?? 0) < 0 || (q.limit ?? 0) < 0) {
+      throw ArgumentError("offset and limit must be 0 or greater.");
+    }
     final search = TextSearch(q.text!);
     if (search.words.isEmpty) {
       return _result(length: c.length, error: "text has no words to look for.");
@@ -1167,9 +1352,6 @@ class QueryRun<T> {
       search.count = c.length; // 飛ばした塊の要素も数える
       if (skip.made) skip.files.signs!.save();
     }
-    if ((q.offset ?? 0) < 0 || (q.limit ?? 0) < 0) {
-      throw ArgumentError("offset and limit must be 0 or greater.");
-    }
     final ranked = search.ranked();
     if (sort != null) {
       // 点が同じものだけを並べ替える
@@ -1181,43 +1363,207 @@ class QueryRun<T> {
         .skip(q.offset ?? 0)
         .take(q.limit ?? ranked.length)
         .toList();
+    final (rows, cut) = _rows(q, c, [for (final r in page) seqs[r.$1]]);
     return _result(
-      rows: bodies(c, [for (final r in page) seqs[r.$1]]),
+      rows: rows,
+      cut: cut,
+      next: UtilResult.nextOffset(q, rows.length, ranked.length),
       length: c.length,
       hit: ranked.length,
-      scores: [for (final r in page) r.$2],
+      scores: [for (final r in page.take(rows.length)) r.$2],
     );
   }
 }
 
-/// クエリの種類に合う結果のクラスを作る。
-QueryResult<T> resultOf<T>(
-  Query q, {
-  String? error,
-  List<Item> rows = const [],
-  required int length,
-  int updated = 0,
-  int hit = 0,
-  List<double>? scores,
-}) => q is ExtraQuery
-    ? ExtraQueryResult<T>(
-        isSuccess: error == null,
-        target: q.target,
-        extraType: q.extraType,
-        result: [...rows],
-        dbLength: length,
-        updateCount: updated,
-        hitCount: hit,
-        errorMessage: error,
-        scores: scores,
-      )
-    : QueryResult<T>(
-        isSuccess: error == null,
-        target: q.target,
-        type: q.type,
-        result: [...rows],
-        dbLength: length,
-        updateCount: updated,
-        hitCount: hit,
-        errorMessage: error,
-      );
+// ---------------------------------------------------------------- 警告
+/// クエリの種類が使わないリストは検査されず、文字列でないものを含むことがある。読むとエラーになる。
+List<String>? usedMaskFields(Query q) =>
+    q.type == EnumQueryType.mask ? q.maskFields : null;
+
+List<String>? usedSkipKeys(Query q) =>
+    q.type == EnumQueryType.add || q.type == EnumQueryType.addCsv
+    ? q.skipDuplicateKeys
+    : null;
+
+/// 警告のために調べる項目を、全て含む集まり。分からなければ null
+Fields _named(Query q) {
+  final Fields out = _union([
+    {
+      ...?usedSkipKeys(q),
+      ...?q.matchKeys,
+      ...?q.textFields,
+      ...?usedMaskFields(q),
+      ...?q.resultFields,
+      ...?q.overrideData?.keys,
+      ...?q.template?.keys,
+      ?q.renameBefore,
+      for (final u in q.updates ?? const <FieldUpdate>[]) u.field,
+      for (final d in q.addData ?? const <Item>[]) ...d.keys,
+      for (final j in q.joins ?? const <AggregateJoin>[]) j.localKey,
+      for (final g in q.groupBy ?? const <AggregateGroupKey>[]) g.field,
+      for (final a in q.aggregations ?? const <Aggregation>[]) ...[
+        ?a.field,
+        ...?a.fields,
+      ],
+    },
+    nodeFields(q.queryNode),
+    _sortFields(q.sortObj),
+  ]);
+  return out == null ? null : {...out, ...out.map(topOf)}; // 「.」を含む名前の項目もある
+}
+
+/// UtilWarning が調べる要素。名前が正しければ、始めの要素を読むだけで終わる。
+class _Shown extends ListBase<Item> {
+  final Col c;
+  final Query q;
+  bool _first = true;
+
+  _Shown(this.c, this.q);
+
+  @override
+  int get length => c.length;
+
+  @override
+  set length(int _) => throw UnsupportedError("Read only.");
+
+  @override
+  Item operator [](int i) => throw UnsupportedError("Use the iterator.");
+
+  @override
+  void operator []=(int i, Item _) => throw UnsupportedError("Read only.");
+
+  @override
+  Iterator<Item> get iterator {
+    // 1回目はクエリにある名前を探し、2回目（無い名前があったとき）は全ての名前を集める
+    final Fields fields = _first ? _named(q) : null;
+    _first = false;
+    return scan(
+      c,
+      fields: fields,
+      exact: true,
+    ).expand((chunk) => chunk.items).iterator;
+  }
+}
+
+class _Target extends Collection {
+  @override
+  final List<Item> raw;
+
+  _Target(this.raw);
+}
+
+/// 許可されたクエリの警告。実行する前に呼ぶ。
+List<Item> warningsOf(
+  View view,
+  Query q,
+  Map<String, Permission>? permissions,
+) {
+  final Col? c = view.col(q.target);
+  final empty = Collection();
+  return UtilWarning.check(q, {
+    for (final n in view.names())
+      n: n == q.target && c != null ? _Target(_Shown(c, q)) : empty,
+  }, permissions);
+}
+
+// ---------------------------------------------------------------- 試し実行
+/// クエリが変えうるコレクションの名前。順番は、インメモリ版の試し実行と同じ。
+Set<String> touchedNames(List<Query> queries) => {
+  for (final q in queries) ...[
+    q.target,
+    for (final j in q.joins ?? const <AggregateJoin>[]) j.collection,
+    ?q.copyTo,
+    if (q.mergeQueryParams case final m?) ...[
+      m.base,
+      ...m.source,
+      m.output,
+      ?m.serialBase,
+    ],
+  ],
+};
+
+bool _isSame(Item a, Item b) {
+  if (a.length != b.length) return false;
+  for (final e in a.entries) {
+    if (!b.containsKey(e.key)) return false;
+    final dynamic v = e.value, w = b[e.key];
+    if (!identical(v, w) &&
+        !UtilCompare.equals(
+          UtilNonFinite.encode(v, strict: false),
+          UtilNonFinite.encode(w, strict: false),
+        )) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// [tx] で起きた、1つのコレクションの違い。無ければ null
+Item? difference(Tx tx, String name, int limit) {
+  if (!tx.cols.containsKey(name)) return null;
+  final Col? old = tx.state.cols[name], now = tx.cols[name];
+  int added = 0, changed = 0, deleted = 0;
+  final List<Item> examples = [];
+  void example(Item? before, Item? after) {
+    if (examples.length < limit) {
+      examples.add({"before": before, "after": after});
+    }
+  }
+
+  void every(Col? c, void Function(Item d) each) {
+    if (c == null) return;
+    for (final chunk in scan(c)) {
+      if (examples.length >= limit) break;
+      chunk.items.forEach(each);
+    }
+  }
+
+  final ops = [
+    for (final op in tx.ops)
+      if (op.length > 1 && op[1] == name && op[0] != "q") op,
+  ];
+  if (old == null || now == null || ops.any((op) => op[0] == "clear")) {
+    deleted = old?.length ?? 0;
+    added = now?.length ?? 0;
+    every(old, (d) => example(d, null));
+    every(now, (d) => example(null, d));
+  } else {
+    final List<int> seqs = <int>{
+      for (final op in ops)
+        if (rowOps.contains(op[0]))
+          ...opSeqs(op)
+        else if (op[0] == "del")
+          ...(op[2] as List).cast<int>(),
+    }.toList()..sort();
+    for (int i = 0; i < seqs.length; i += batchRows) {
+      final part = seqs.sublist(i, math.min(i + batchRows, seqs.length));
+      final x = readRows(old, part), y = readRows(now, part);
+      for (final s in part) {
+        final Item? a = x[s], b = y[s];
+        if (a == null) {
+          if (b == null) continue;
+          added++;
+        } else if (b == null) {
+          deleted++;
+        } else if (_isSame(a, b)) {
+          continue;
+        } else {
+          changed++;
+        }
+        example(a, b);
+      }
+    }
+  }
+  final bool isCreated = old == null && now != null;
+  final bool isRemoved = old != null && now == null;
+  if (added + changed + deleted == 0 && !isCreated && !isRemoved) return null;
+  return {
+    "collection": name,
+    "added": added,
+    "changed": changed,
+    "deleted": deleted,
+    "isCreated": isCreated,
+    "isRemoved": isRemoved,
+    "examples": examples,
+  };
+}

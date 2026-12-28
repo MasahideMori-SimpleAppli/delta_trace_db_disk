@@ -91,7 +91,9 @@ Future<void> child(String path, int seed, String where) async {
     record.write("a$k");
     if (r.p(.01)) db.createSavepoint();
     if (r.p(.05)) {
-      db.executeQuery(ExtraQuery.searchText(target: "c1", text: "あ"));
+      db.executeQuery(
+        RawQueryBuilder.searchText(target: "c1", text: "あ").build(),
+      );
     }
     if (!undoes(k + 1) && r.p(where.startsWith("purge") ? .2 : .003)) {
       db.purgeHistory();

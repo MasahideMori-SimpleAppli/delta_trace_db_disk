@@ -331,7 +331,9 @@ class _Death implements Exception {}
         rec.events.add(Mark(false, k));
         final double x = r.nextDouble();
         if (r.p(.05)) {
-          db.executeQuery(ExtraQuery.searchText(target: "c1", text: "あ"));
+          db.executeQuery(
+            RawQueryBuilder.searchText(target: "c1", text: "あ").build(),
+          );
         }
         if (x < .03) {
           db.createSavepoint();

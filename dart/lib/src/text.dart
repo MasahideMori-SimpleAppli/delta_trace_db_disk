@@ -1,7 +1,7 @@
 /// ゆるい検索（searchText）の、言葉の分け方と点の付け方。Python 版と同じ点になる。
 ///
-/// ディスクに関係しない純粋な処理だけを置く。delta_trace_db に同じ機能が入ったら、このファイルは不要になる。
-/// 辞書や形態素解析は使わない。
+/// 結果は、delta_trace_db の util_text と同じ。ここにあるのは、言葉があり得ない塊を読まずに飛ばすこと、
+/// 速く調べること、履歴を探すことのために、言葉ごとの情報を増やしたもの。
 library;
 
 import 'dart:math' as math;
@@ -59,10 +59,12 @@ final RegExp _token = RegExp(
   unicode: true,
 );
 final RegExp _okurigana = RegExp("^[$_kanji]+[$_hira]\$", unicode: true);
-final RegExp _group = RegExp(r"[^\s|｜]+(?:[|｜][^\s|｜]+)+");
+final RegExp _space = RegExp(r"\s+");
 final RegExp _bar = RegExp("[|｜]");
+
+/// 漢字の並びの途中からは調べない。調べると、漢字だけの長い文章で、時間が長さの2乗になる。
 final RegExp _compound = RegExp(
-  "[$_kanji]+(?:[$_okuri][$_kanji]+)+[$_okuri]?",
+  "(?<![$_kanji])[$_kanji]+(?:[$_okuri][$_kanji]+)+[$_okuri]?",
   unicode: true,
 );
 final RegExp _joined = RegExp(
@@ -265,18 +267,33 @@ List<Target> splitWords(String text) {
   void add(String w, int size, {bool isPhrase = false, String? stem}) =>
       out.putIfAbsent(w, () => Word(w, size, isPhrase: isPhrase, stem: stem));
 
-  final String single = text.replaceAllMapped(_group, (m) {
-    final List<(String, List<Target>)> alternatives = [];
-    for (final a in m[0]!.split(_bar)) {
-      final ws = splitWords(a);
-      if (ws.isNotEmpty) alternatives.add((normalize(a), ws));
+  // 「a|b」の並びを取り出す。正規表現で探すと、長い文章で時間が長さの2乗になる
+  final List<String> rest = [];
+  for (final String part in text.split(_space)) {
+    List<String> run = [];
+    for (final String a in [...part.split(_bar), ""]) {
+      if (a.isNotEmpty) {
+        run.add(a);
+        continue;
+      }
+      // 空の部分で、並びが切れる
+      final List<(String, List<Target>)> alternatives = [];
+      if (run.length > 1) {
+        for (final String b in run) {
+          final ws = splitWords(b);
+          if (ws.isNotEmpty) alternatives.add((normalize(b), ws));
+        }
+      }
+      if (alternatives.length > 1) {
+        final g = WordGroup(alternatives);
+        out.putIfAbsent(g.text, () => g);
+      } else {
+        rest.addAll(run);
+      }
+      run = [];
     }
-    if (alternatives.length < 2) return m[0]!;
-    final g = WordGroup(alternatives);
-    out.putIfAbsent(g.text, () => g);
-    return " ";
-  });
-  final String joined = single.replaceAllMapped(_pairs, (m) {
+  }
+  final String joined = rest.join(" ").replaceAllMapped(_pairs, (m) {
     final String? c = _two[m[0]];
     return c == null ? m[0]! : String.fromCharCode(c.codeUnitAt(0) + 0x60);
   });

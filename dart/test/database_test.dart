@@ -257,13 +257,13 @@ void main() {
       {"k": 1, "l": List.filled(3000, "x")},
     ]);
     db.executeQuery(
-      ExtraQuery.patch(
+      RawQueryBuilder.patch(
         target: "c",
         queryNode: FieldEquals("k", 1),
         updates: [
           FieldUpdate(EnumFieldUpdateType.append_, "l", values: ["y"]),
         ],
-      ),
+      ).build(),
     );
     db.compact();
     expect(version(), 4);
@@ -278,14 +278,14 @@ void main() {
     final int before = db.stats()["log_bytes"];
     for (int i = 0; i < 100; i++) {
       final r = db.executeQuery(
-        ExtraQuery.patchOne(
+        RawQueryBuilder.patchOne(
           target: "c",
           queryNode: FieldEquals("k", 1),
           updates: [
             FieldUpdate(EnumFieldUpdateType.append_, "l", values: [i]),
           ],
           returnData: false,
-        ),
+        ).build(),
       );
       expect(r.isSuccess, true);
     }
@@ -312,13 +312,13 @@ void main() {
     final c = SplitCompaction(db)..begin();
     for (final k in [1, 2]) {
       db.executeQuery(
-        ExtraQuery.patchOne(
+        RawQueryBuilder.patchOne(
           target: "c",
           queryNode: FieldEquals("k", k),
           updates: [
             FieldUpdate(EnumFieldUpdateType.append_, "l", values: [k]),
           ],
-        ),
+        ).build(),
       );
     }
     db.executeQuery(
@@ -366,25 +366,34 @@ void main() {
     expect(ok(q, [update]), false);
     q = RawQueryBuilder.search(target: "d", queryNode: node).build();
     expect(ok(q, [search]), false);
-    q = ExtraQuery.patch(target: "c", queryNode: node, updates: ups);
-    expect(ok(q, [update]), true);
-    expect(ok(q, [one]), false);
-    q = ExtraQuery.patchOne(target: "c", queryNode: node, updates: ups);
-    expect(ok(q, [one]), true);
-    expect(ok(q, [append]), false);
-    q = ExtraQuery.upsert(
-      target: "c",
-      addData: [
-        {"k": 1},
-      ],
-      matchKeys: ["k"],
-    );
-    expect(ok(q, [update, append]), true);
-    expect(ok(q, [update]), false);
-    expect(ok(q, [append]), false);
-    q = ExtraQuery.searchText(target: "c", text: "x");
-    expect(ok(q, [search]), true);
-    expect(ok(q, [EnumQueryType.searchOne]), false);
+    // patch、patchOne、upsert、searchText には、それぞれの権限が要る
+    final Map<EnumQueryType, Object> own = {
+      EnumQueryType.patch: RawQueryBuilder.patch(
+        target: "c",
+        queryNode: node,
+        updates: ups,
+      ).build(),
+      EnumQueryType.patchOne: RawQueryBuilder.patchOne(
+        target: "c",
+        queryNode: node,
+        updates: ups,
+      ).build(),
+      EnumQueryType.upsert: RawQueryBuilder.upsert(
+        target: "c",
+        rawAddData: [
+          {"k": 1},
+        ],
+        matchKeys: ["k"],
+      ).build(),
+      EnumQueryType.searchText: RawQueryBuilder.searchText(
+        target: "c",
+        text: "1x",
+      ).build(),
+    };
+    own.forEach((type, q) {
+      expect(ok(q, [type]), true, reason: type.name);
+      expect(ok(q, [search, update, one, append]), false, reason: type.name);
+    });
     q = HistoryQuery(target: "c");
     expect(ok(q, [search], history: true), true);
     expect(ok(q, [search]), false);

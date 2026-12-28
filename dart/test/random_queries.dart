@@ -173,7 +173,7 @@ AbstractSort? sort(Random r) {
         },
     ]; // 更新や削除で、もう無い要素
   }
-  final int? limit = r.p(.7) ? r.of([0, 1, 2, 3, 4, 5, 9]) : null;
+  final int? limit = r.p(.7) ? r.of([0, 1, 2, 3, 4, 5, 9, -1]) : null;
   final Item? at = prev.isEmpty ? null : r.of(prev);
   return switch (r.nextInt(3)) {
     0 => (r.nextInt(5), null, null, limit),
@@ -197,8 +197,116 @@ List<String>? skipKeys(Random r) => r.p(.5)
         [],
       ]);
 
+final List<String> names = [
+  ...fields,
+  ...["ab", "c", "o", "sx", "o.x.y", "ID", "s2"],
+];
+const List<String> words = [
+  ...["森", "abc", "ab a", "取消", "取り消し", "サーバー|森", "取消|x サーバ", "true 1"],
+  ...["、。", "", "10.50|無い", "a|b|", "2025-01"],
+];
+
+FieldUpdate fieldUpdate(Random r) {
+  final EnumFieldUpdateType t = r.of(EnumFieldUpdateType.values);
+  final String f = r.of([
+    ...["a", "b", "s", "o.x", "o.y.z", "o.n", "l", "o.l", "n.m.k"],
+  ]);
+  return switch (t) {
+    EnumFieldUpdateType.append_ ||
+    EnumFieldUpdateType.appendUnique_ ||
+    EnumFieldUpdateType.removeValues_ => FieldUpdate(
+      t,
+      r.of(["l", "o.l", "b", f]),
+      values: [for (int i = r.nextInt(3); i > 0; i--) value(r)],
+    ),
+    EnumFieldUpdateType.increment_ => FieldUpdate(
+      t,
+      r.of(["a", "o.y.z", "c", f]),
+      value: r.of<num>([1, -2, 0.5, 1 << 62]),
+    ),
+    EnumFieldUpdateType.remove_ => FieldUpdate(t, f),
+    EnumFieldUpdateType.set_ => FieldUpdate(t, f, value: value(r)),
+  };
+}
+
+/// 0.11 で加わった種類。
+Query newQuery(Random r, String t, [Cause? cause]) {
+  final bool m = r.p(.5), rd = r.p(.5);
+  final QueryNode n = r.p(.5) ? FieldEquals("a", r.nextInt(6)) : node(r);
+  final updates = [for (int i = r.range(1, 4); i > 0; i--) fieldUpdate(r)];
+  final QueryBuilder q = switch (r.nextInt(10)) {
+    < 2 => RawQueryBuilder.patch(
+      target: t,
+      queryNode: n,
+      updates: updates,
+      returnData: rd,
+      mustAffectAtLeastOne: m,
+      cause: cause,
+    ),
+    < 4 => RawQueryBuilder.patchOne(
+      target: t,
+      queryNode: n,
+      updates: updates,
+      returnData: rd,
+      mustAffectAtLeastOne: m,
+      cause: cause,
+    ),
+    < 6 => RawQueryBuilder.upsert(
+      target: t,
+      rawAddData: items(r, r.nextInt(5)),
+      matchKeys: r.of([
+        ["a"],
+        ["s"],
+        ["a", "s"],
+        ["b"],
+        ["o.y.z"],
+        ["o"],
+        ["id"],
+        ["zz"],
+      ]),
+      serialKey: r.of(["id", "id", null, "zz"]),
+      returnData: rd,
+      mustAffectAtLeastOne: m,
+      cause: cause,
+    ),
+    < 9 => RawQueryBuilder.searchText(
+      target: t,
+      text: r.of(words),
+      textFields: r.of([
+        null,
+        ["s"],
+        ["b", "s"],
+        ["o"],
+      ]),
+      queryNode: m ? n : null,
+      sortObj: rd ? sort(r) : null,
+      offset: r.of([null, 0, 1, 5, -1]),
+      limit: r.of([null, 0, 1, 3, -1]),
+    ),
+    _ => RawQueryBuilder.getSchema(
+      target: r.of(["*", t]),
+      limit: r.of([null, null, 0, 1, 2, 5, -1]),
+    ),
+  };
+  return q.build();
+}
+
+/// クエリに、0.11 で加わった指定を、時々加える。
 Query query(Random r, List<Item> prev, [Cause? cause]) {
-  final String t = r.of(["c1", "c2", "c3"]);
+  final q = _query(r, prev, cause);
+  if (r.p(.3)) q.withWarnings = true;
+  if (r.p(.15)) {
+    q.resultFields = ([...names]..shuffle(r)).sublist(0, r.range(1, 4));
+  }
+  if (r.p(.15)) {
+    q.maxResultBytes = r.of([0, 2, 30, 60, 100, 200, 500, 5000]);
+  }
+  return q;
+}
+
+Query _query(Random r, List<Item> prev, [Cause? cause]) {
+  final String t = r.of(r.p(.97) ? ["c1", "c2", "c3"] : ["c11", "cc", "zz"]);
+  if (r.p(.2)) return newQuery(r, t, cause);
   final bool m = r.p(.5), rd = r.p(.5);
   final QueryBuilder q;
   switch (r.nextInt(20)) {
@@ -506,7 +614,7 @@ void oneSequence(int seed, String root, Count count, {int steps = 60}) {
         for (final c in ["c1", "c2", "c3", "c4", "m1"])
           if (r.p(.9))
             c: Permission(
-              ([...EnumQueryType.values]..shuffle(r)).sublist(0, 14),
+              ([...EnumQueryType.values]..shuffle(r)).sublist(0, 18),
             ),
       };
     }
@@ -516,8 +624,28 @@ void oneSequence(int seed, String root, Count count, {int steps = 60}) {
       d.addListener(c, () => cb.add(c), name: "test");
     }
     Object copied() => q is Query ? q.clone() : (q as TransactionQuery).clone();
-    final a = m.executeQueryObject(copied(), collectionPermissions: allow);
     final int was = d.commitId;
+    if (r.p(.3)) {
+      final dry = DryRunQuery(
+        copied() as dynamic,
+        exampleLimit: r.of([0, 1, 3, 100]),
+      );
+      final a = m.executeDryRun(dry, collectionPermissions: allow);
+      final b = d.executeDryRun(dry, collectionPermissions: allow);
+      add(count, "dry runs");
+      add(count, "dry runs with changes", a.changes.isEmpty ? 0 : 1);
+      final aText = jsonEncode(a.toDict()), bText = jsonEncode(b.toDict());
+      check(
+        aText == bText,
+        () => ["dry run", step, dry.toDict(), "\n", aText, "\n", bText],
+      );
+      check(
+        d.commitId == was &&
+            difference(content(d.toDict()), content(before)) == null,
+        () => ["changed by a dry run", dict()],
+      );
+    }
+    final a = m.executeQueryObject(copied(), collectionPermissions: allow);
     final b = d.executeQueryObject(copied(), collectionPermissions: allow);
     for (final c in (before["collections"] as Map).keys) {
       d.removeListener(c, () {}, name: "test");

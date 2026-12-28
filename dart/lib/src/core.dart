@@ -5,11 +5,14 @@ library;
 import 'dart:io';
 
 import 'package:delta_trace_db/delta_trace_db.dart';
+import 'package:delta_trace_db/src/query/util_warning.dart';
+import 'package:file_state_manager/file_state_manager.dart';
 import 'package:logging/logging.dart';
 
 import 'engine.dart';
 import 'errors.dart';
 import 'history.dart' as h;
+import 'json.dart';
 import 'queries.dart';
 import 'query_run.dart';
 import 'state.dart';
@@ -90,27 +93,12 @@ bool _may(
               allows.contains(EnumQueryType.searchOne));
 }
 
-/// 追加した種類のクエリの権限。新しい権限は作らず、同じことができる既存の権限で確かめる。
-bool _permitted(Query q, Permissions permissions) {
-  if (q is! ExtraQuery) return UtilQuery.checkPermissions(q, permissions);
-  if (permissions == null) return true;
-  bool may(EnumQueryType what) => _may(permissions, q.target, what);
-  return switch (q.extraType) {
-    EnumExtraQueryType.searchText =>
-      permissions[q.target]?.allows.contains(EnumQueryType.search) ?? false,
-    EnumExtraQueryType.patchOne =>
-      may(EnumQueryType.update) || may(EnumQueryType.updateOne),
-    EnumExtraQueryType.patch => may(EnumQueryType.update),
-    EnumExtraQueryType.upsert =>
-      may(EnumQueryType.update) && may(EnumQueryType.add),
-  };
-}
-
 const Map<String, bool> _defaults = {
   "returnData": false,
   "resetSerial": false,
   "mustAffectAtLeastOne": true,
   "addMissingFields": true,
+  "withWarnings": false,
 };
 
 /// ログに残すクエリ。既定値は省く。追加するデータは同じフレームにあるので、ここには持たない。
@@ -118,18 +106,24 @@ const Map<String, bool> _defaults = {
 Map<String, dynamic> slim(Query q) {
   final data = q.addData;
   final csv = q.csvText;
+  final mask = q.maskFields, skip = q.skipDuplicateKeys;
   final bool has =
-      (data != null || csv != null) &&
-      !(q is ExtraQuery && q.extraType == EnumExtraQueryType.upsert);
+      (data != null || csv != null) && q.type != EnumQueryType.upsert;
   final Map<String, dynamic> d;
   try {
     if (has) q.addData = q.csvText = null; // データの写しを作らせない
+    q
+      ..maskFields = usedMaskFields(q)
+      ..skipDuplicateKeys = usedSkipKeys(q);
     d = q.toDict();
   } finally {
     if (has) {
       q.addData = data;
       q.csvText = csv;
     }
+    q
+      ..maskFields = mask
+      ..skipDuplicateKeys = skip;
   }
   d.removeWhere((k, v) => v == null || v is bool && _defaults[k] == v);
   if (has) d["addData"] = r"$rows";
@@ -146,8 +140,17 @@ Query _full(Map<String, dynamic> d, List<Item> rows) {
         const {"addCsv": "add", "clearAddCsv": "clearAdd"}[d["type"]] ??
         d["type"];
   }
-  return queryFromDict(d);
+  return Query.fromDict(d);
 }
+
+/// ログに残す形。
+Map<String, dynamic> _logged(CloneableFile q) => q is Query
+    ? slim(q)
+    : {
+        "className": TransactionQuery.className,
+        "version": TransactionQuery.version,
+        "queries": [for (final i in (q as TransactionQuery).queries) slim(i)],
+      };
 
 class Core {
   final Engine e;
@@ -171,35 +174,59 @@ class Core {
     Object query,
     Permissions permissions,
     bool allowHistory,
-  ) => switch (parseQuery(query)) {
-    final Query q => executeQuery(q, permissions),
-    final TransactionQuery q => executeTransactionQuery(q, permissions),
-    final HistoryQuery q => searchHistory(q, permissions, allowHistory),
-    final UndoQuery q => undo(q, permissions, allowHistory),
-    _ => throw ArgumentError("Unsupported query type"),
-  };
+  ) {
+    final Object q = parseQuery(query);
+    // DBの変更後に例外が出ないよう、警告は実行前に作る
+    final warnings = unknownKeys(query, q);
+    final QueryExecutionResult r = switch (q) {
+      Query() => executeQuery<dynamic>(q, permissions),
+      TransactionQuery() => executeTransactionQuery(q, permissions),
+      DryRunQuery() => executeDryRun(q, permissions),
+      HistoryQuery() => searchHistory(q, permissions, allowHistory),
+      UndoQuery() => undo(q, permissions, allowHistory),
+      _ => throw ArgumentError("Unsupported query type"),
+    };
+    return addWarnings(r, warnings);
+  }
 
   /// Map を、クエリのオブジェクトに直す。
   static Object parseQuery(Object query) {
     if (query is! Map<String, dynamic>) return query;
     return switch (query["className"]) {
-      "Query" => queryFromDict(query),
-      "TransactionQuery" => transactionQueryFromDict(query),
+      "Query" => Query.fromDict(query),
+      "TransactionQuery" => TransactionQuery.fromDict(query),
+      "DryRunQuery" => DryRunQuery.fromDict(query),
       "HistoryQuery" => HistoryQuery.fromDict(query),
       "UndoQuery" => UndoQuery.fromDict(query),
       _ => throw ArgumentError("Unsupported query class"),
     };
   }
 
-  QueryResult<T> executeQuery<T>(Query q, Permissions permissions) {
-    if (isRead(q)) {
-      final cols = _cols;
-      return _run<T>((n) => cols[n], null, q, permissions);
+  /// Map で渡されたクエリの、使わないキーの警告。[q] は、それを直したもの。
+  static List<Map<String, dynamic>> unknownKeys(Object query, Object q) =>
+      query is Map<String, dynamic> && q is Query && q.withWarnings
+      ? UtilWarning.unknownKeys(
+          query,
+          Query(target: "", type: q.type).toDict().keys,
+        )
+      : const [];
+
+  static QueryExecutionResult addWarnings(
+    QueryExecutionResult r,
+    List<Map<String, dynamic>> warnings,
+  ) {
+    if (warnings.isNotEmpty && r is QueryResult) {
+      r.warnings = [...warnings, ...?r.warnings];
     }
+    return r;
+  }
+
+  QueryResult<T> executeQuery<T>(Query q, Permissions permissions) {
+    if (isRead(q)) return _run<T>(View.read(_cols), q, permissions, changed);
     QueryResult<T> r;
     try {
       r = e.write((tx) {
-        final r = _run<T>(tx.col, tx, q, permissions);
+        final r = _run<T>(View.write(tx), q, permissions, changed);
         return (r, r.isSuccess ? {"q": slim(q)} : null);
       });
     } on ArgumentError catch (e, stack) {
@@ -211,22 +238,78 @@ class Core {
     return r;
   }
 
-  QueryResult<T> _error<T>(Query q, String message, Object e, StackTrace s) {
+  static QueryResult<T> _failed<T>(Query q, String message) => QueryResult<T>(
+    isSuccess: false,
+    target: q.target,
+    type: q.type,
+    result: [],
+    dbLength: -1,
+    updateCount: 0,
+    hitCount: 0,
+    errorMessage: message,
+  );
+
+  static QueryResult<T> _error<T>(
+    Query q,
+    String message,
+    Object e,
+    StackTrace s,
+  ) {
     logger.severe(message, e, s);
-    return resultOf<T>(q, error: message, length: -1);
+    return _failed(q, UtilQuery.missingParameter(q) ?? message);
   }
 
-  QueryResult<T> _run<T>(
-    Col? Function(String name) col,
-    Tx? tx,
+  static QueryResult<T> _run<T>(
+    View view,
     Query q,
     Permissions permissions,
+    List<String> changed,
+  ) {
+    final List<Map<String, dynamic>> warnings = [];
+    if (q.withWarnings) {
+      // 更新で項目が増えたり、削除で無くなったりする前に調べる
+      try {
+        warnings.addAll(
+          UtilQuery.checkPermissions(q, permissions)
+              ? warningsOf(view, q, permissions)
+              : UtilWarning.notPermitted(q, permissions ?? {}),
+        );
+      } on DiskDatabaseException {
+        rethrow;
+      } on IOException {
+        rethrow;
+      } on OutOfMemoryError {
+        rethrow;
+      } catch (e, stack) {
+        logger.severe("Checking for warnings failed", e, stack);
+      }
+    }
+    final QueryResult<T> r = _runOne<T>(view, q, permissions, changed);
+    if (r.isTruncated && r.result.isEmpty) {
+      warnings.add({
+        "code": "resultTooLarge",
+        "where": "maxResultBytes",
+        "name": "maxResultBytes",
+        "message":
+            "Even the first item is larger than maxResultBytes. "
+            "Select fields with resultFields, or use a larger value.",
+      });
+    }
+    r.warnings = warnings.isEmpty ? null : warnings;
+    return r;
+  }
+
+  static QueryResult<T> _runOne<T>(
+    View view,
+    Query q,
+    Permissions permissions,
+    List<String> changed,
   ) {
     try {
-      if (!_permitted(q, permissions)) {
-        return resultOf<T>(q, error: "Operation not permitted.", length: -1);
+      if (!UtilQuery.checkPermissions(q, permissions)) {
+        return _failed(q, "Operation not permitted.");
       }
-      return QueryRun<T>(col, tx, q, changed).run();
+      return QueryRun<T>(view, q, changed, permissions).run();
     } on DiskDatabaseException {
       rethrow; // 保存に関する問題は、クエリの失敗と区別する
     } on IOException {
@@ -240,75 +323,106 @@ class Core {
     }
   }
 
-  TransactionQueryResult executeTransactionQuery(
+  static TransactionQueryResult _transactionFailed([
+    String message = "Transaction failed",
+  ]) => TransactionQueryResult(
+    isSuccess: false,
+    results: [],
+    errorMessage: message,
+  );
+
+  static bool _isForbidden(Query q) => const {
+    EnumQueryType.removeCollection,
+    EnumQueryType.merge,
+    EnumQueryType.copyCollection,
+  }.contains(q.type);
+
+  static TransactionQueryResult _transaction(
+    View view,
     TransactionQuery q,
     Permissions permissions,
+    List<String> changed,
   ) {
-    TransactionQueryResult fail(String message) => TransactionQueryResult(
-      isSuccess: false,
-      results: [],
-      errorMessage: message,
-    );
-    if (q.queries.any(
-      (i) => const {
-        EnumQueryType.removeCollection,
-        EnumQueryType.merge,
-        EnumQueryType.copyCollection,
-      }.contains(i.type),
-    )) {
-      return fail(
+    if (q.queries.any(_isForbidden)) {
+      return _transactionFailed(
         "The query contains a type that is not permitted to be executed "
         "within a transaction.",
       );
     }
-    TransactionQueryResult run(Col? Function(String name) col, Tx? tx) {
-      final List<QueryResult> results = [];
-      for (int k = 0; k < q.queries.length; k++) {
-        final Query i = q.queries[k];
-        // 何番目のクエリの変更かを記録し、履歴からクエリを組み立て直せるようにする
-        if (tx != null && !isRead(i)) tx.run(["q", k]);
-        final r = _run<dynamic>(col, tx, i, permissions);
-        if (!r.isSuccess) {
-          logger.severe("executeTransactionQuery: Transaction failed");
-          return fail("Transaction failed");
-        }
-        results.add(r);
+    final List<QueryResult> results = [];
+    for (int k = 0; k < q.queries.length; k++) {
+      final Query i = q.queries[k];
+      // 何番目のクエリの変更かを記録し、履歴からクエリを組み立て直せるようにする
+      if (!isRead(i)) view.tx!.run(["q", k]);
+      final r = _run<dynamic>(view, i, permissions, changed);
+      if (!r.isSuccess) {
+        logger.severe("executeTransactionQuery: Transaction failed");
+        return _transactionFailed();
       }
-      return TransactionQueryResult(isSuccess: true, results: results);
+      results.add(r);
     }
+    return TransactionQueryResult(isSuccess: true, results: results);
+  }
 
-    if (q.queries.every(isRead)) {
-      final cols = _cols;
-      return run((n) => cols[n], null);
+  TransactionQueryResult executeTransactionQuery(
+    TransactionQuery q,
+    Permissions permissions,
+  ) {
+    if (q.queries.any(_isForbidden) || q.queries.every(isRead)) {
+      return _transaction(View.read(_cols), q, permissions, changed);
     }
     TransactionQueryResult r;
     try {
       r = e.write((tx) {
-        final r = run(tx.col, tx);
+        final r = _transaction(View.write(tx), q, permissions, changed);
         if (!r.isSuccess ||
             tx.ops.every((op) => op[0] == "q") && tx.cols.isEmpty) {
           return (r, null);
         }
-        return (
-          r,
-          {
-            "q": {
-              "className": TransactionQuery.className,
-              "version": TransactionQuery.version,
-              "queries": [for (final i in q.queries) slim(i)],
-            },
-          },
-        );
+        return (r, {"q": _logged(q)});
       });
     } on ArgumentError catch (e, stack) {
       logger.severe("executeTransactionQuery: Transaction failed", e, stack);
-      r = fail("Transaction failed");
+      r = _transactionFailed();
     } on TypeError catch (e, stack) {
       logger.severe("executeTransactionQuery: Transaction failed", e, stack);
-      r = fail("Transaction failed");
+      r = _transactionFailed();
     }
     if (!r.isSuccess) changed.clear();
     return r;
+  }
+
+  /// 試し実行。変更は確定も保存もしない。
+  DryRunResult executeDryRun(DryRunQuery q, Permissions permissions) {
+    e.checkOpen();
+    final Tx tx = e.state.begin(); // ログには流さない
+    final query = q.query;
+    QueryExecutionResult r = query is TransactionQuery
+        ? _transaction(View.write(tx), query, permissions, [])
+        : _run<dynamic>(View.write(tx), query as Query, permissions, []);
+    if (r.isSuccess && tx.ops.isNotEmpty) {
+      try {
+        JsonWriter().value(_logged(query));
+      } catch (e, stack) {
+        // 本当に実行しても、ログに書けずに失敗する
+        r = query is TransactionQuery
+            ? _transactionFailed()
+            : _error(query as Query, "executeQuery ArgumentError", e, stack);
+      }
+    }
+    return DryRunResult(r, [
+      if (r.isSuccess)
+        for (final name in touchedNames(
+          query is TransactionQuery ? query.queries : [query as Query],
+        ))
+          ?difference(
+            tx,
+            name,
+            permissions == null || UtilQuery.canRead(name, permissions)
+                ? q.exampleLimit
+                : 0,
+          ),
+    ]);
   }
 
   // ------------------------------------------------------------ 索引

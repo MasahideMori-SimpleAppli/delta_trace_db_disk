@@ -35,6 +35,13 @@ def _bool(src: Dict[str, Any], key: str, where: str) -> bool:
     return v is True
 
 
+def _str(src: Dict[str, Any], key: str, where: str) -> Optional[str]:
+    v = src.get(key)
+    if v is not None:
+        QueryFormatError.check_kind(v, "a string", f"{where}.{key}")
+    return v
+
+
 def _map(src: Dict[str, Any], key: str, where: str) -> Optional[Dict[str, Any]]:
     v = src.get(key)
     if v:
@@ -125,8 +132,9 @@ class HistoryQuery(CloneableFile):
     @classmethod
     def from_dict(cls, src: Dict[str, Any]) -> "HistoryQuery":
         node, most = _map(src, "itemNode", "HistoryQuery"), src.get("maxChanges")
-        return cls(src.get("target"), QueryNode.from_dict(node) if node else None,
-                   src.get("text"), src.get("who"), src.get("since"), src.get("until"), src.get("serial"),
+        return cls(_str(src, "target", "HistoryQuery"), QueryNode.from_dict(node) if node else None,
+                   _str(src, "text", "HistoryQuery"), _str(src, "who", "HistoryQuery"), src.get("since"),
+                   src.get("until"), _str(src, "serial", "HistoryQuery"),
                    src.get("commitId"), src.get("beforeCommit"), _bool(src, "oldestFirst", "HistoryQuery"),
                    _bool(src, "withChanges", "HistoryQuery"), 20 if most is None else most, src.get("limit"))
 

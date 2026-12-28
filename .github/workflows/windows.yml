@@ -57,8 +57,8 @@ jobs:
         run: |
           dart compile exe test/kill_processes.dart -o kill.exe
           dart compile exe test/random_queries.dart -o random.exe
-          .\kill.exe 2 60
-          .\random.exe 2 30
+          .\kill.exe 2 100
+          .\random.exe 2 40
 
       - name: Tests of the example application
         if: success() || failure()

@@ -1,5 +1,6 @@
 # coding: utf-8
 """OS とのやり取り。読み書き、書き切り、改名、削除、ロック。"""
+import errno
 import os
 import sys
 import threading
@@ -30,7 +31,8 @@ def point(name: str) -> None:
 
 
 def is_busy(e: OSError) -> bool:
-    return getattr(e, "winerror", None) in _BUSY
+    code = getattr(e, "winerror", None)
+    return code in _BUSY or WINDOWS and code is None and e.errno == errno.EACCES  # open は、Windows の番号を伝えない
 
 
 def retry(run: Callable[[], Any], limit: float = 2.0) -> Any:

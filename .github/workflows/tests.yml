@@ -125,3 +125,4 @@ jobs:
         if: success() || failure()
         working-directory: flutter_example
         run: flutter build windows --release
+

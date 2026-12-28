@@ -43,6 +43,7 @@ def together(jobs):
 
 
 def main(parts):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if not parts - {"long", "bench"}:
         parts |= {"python", "dart", *([] if parts else ["long"])}
     py, dart = "python" in parts, shutil.which("dart") if "dart" in parts else None

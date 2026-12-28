@@ -23,15 +23,17 @@ from delta_trace_db_disk._compact import compact, live_bytes, log_name
 from delta_trace_db_disk._files import DirectoryLock, ReadFile, give_way, point, replace_file, sync_dir, sync_fd, write_all, \
     write_file
 from delta_trace_db_disk._format import IndexRun
+from delta_trace_db_disk._logindex import LogIndex, index_name
 from delta_trace_db_disk._state import Base, Cache, Col, Files, Layer, Located, State, Tx
 from delta_trace_db_disk.errors import CorruptedError, DiskDatabaseError, WriteFailedError
 
 logger = logging.getLogger("delta_trace_db_disk")
 PART_BYTES = 32 << 20
 COMPACT_ROWS = 10_000  # ログの中の要素は塊より走査が遅いので、小さくても数が多ければ整理する
+LOG_INDEXES = 200  # メモリに持つ、ログの目次の数
 UNSYNCED_SECONDS = 1.0  # sync=False でも、これより長くは書き切りを先延ばしにしない
-_NAMES = re.compile(r"(MANIFEST|LOCK|log-\d{8}\.dtl|data-\d{8}-[0-9a-f]+\.dtc|savepoint-\d+\.dts)$")
-_TEMP = re.compile(r"(MANIFEST\.[0-9a-f]+\.tmp|.*\.dtc\.tmp|.*\.dts\.tmp)$")
+_NAMES = re.compile(r"(MANIFEST|LOCK|log-\d{8}\.dt[lx]|data-\d{8}-[0-9a-f]+\.dtc|savepoint-\d+\.dts)$")
+_TEMP = re.compile(r"(MANIFEST\.[0-9a-f]+\.tmp|.*\.dtc\.tmp|.*\.dts\.tmp|.*\.dtx\.tmp)$")
 _WORKER = ("import sys,json;a=json.loads(sys.stdin.readline());sys.path[:]=a.pop('sys_path');"
            "from delta_trace_db_disk._compact import main;main(a)")
 
@@ -60,6 +62,9 @@ class Engine:
         self._running = False
         self._proc: Optional[subprocess.Popen] = None
         self._broken: Optional[str] = None
+        self._ilock = threading.Lock()
+        self._logs = Cache(LOG_INDEXES)
+        self._tail: Tuple[int, LogIndex] = (0, LogIndex())  # 書いている途中のログの目次。履歴を使うときに続きを加える
         self._retry_at = 0
         self.closed = False
         self.dropped_bytes = 0  # 開いたときに捨てた、書きかけの末尾の大きさ
@@ -266,7 +271,7 @@ class Engine:
         pos = self._append(frame, start) + at
         rows = iter(tx.rows)
         for op in tx.ops:  # 書いた要素は、メモリに持たずログの位置だけを覚える
-            if op[0] not in ("put", "back"):
+            if op[0] not in fmt.ROW_OPS:
                 continue
             c = tx.cols.get(op[1])
             mine = c.layers[-1].rows if c is not None else {}
@@ -499,7 +504,7 @@ class Engine:
         keep = {n for m in sps for n in m["files"].values()}
         first = min(m["log"] for m in sps)
         for n in os.listdir(self.path):
-            old_log = n.startswith("log-") and n.endswith(".dtl") and int(n[4:12]) < first
+            old_log = n.startswith("log-") and _NAMES.match(n) and int(n[4:12]) < first
             if n.startswith("data-") and n not in keep or old_log or _TEMP.match(n):
                 try:
                     os.remove(self._p(n))
@@ -586,6 +591,22 @@ class Engine:
             logs = [(first + i, f, n) for i, (f, n) in enumerate(self._log_files(first, last, size))]
         return bases, logs, latest
 
+    def log_index(self, n: int, f: ReadFile, size: int) -> LogIndex:
+        """ログの目次。書き終えたログのものはファイルから読み、無ければログから作る。"""
+        def make():
+            p = self._p(index_name(n))
+            x = LogIndex.load(p, size)
+            if x is None:
+                x = LogIndex().extend(f, size).snapshot()
+            return x
+
+        if n < self._log:
+            return self._logs.get((n, size), make)
+        with self._ilock:
+            if self._tail[0] != n or self._tail[1].pos > size:
+                self._tail = (n, LogIndex())
+            return self._tail[1].extend(f, size).snapshot()
+
     @staticmethod
     def _commits(done: int, logs):
         parts: list = []
@@ -602,7 +623,7 @@ class Engine:
                     raise CorruptedError(f"Commit {done + 1} is missing.")
                 for op in meta["ops"]:
                     parts.append((op, f, at))
-                    if op[0] in ("put", "back"):
+                    if op[0] in fmt.ROW_OPS:
                         at += sum(op[3])
                 if kind == fmt.COMMIT:
                     yield meta, parts
@@ -635,6 +656,8 @@ class Engine:
                     write_file(os.path.join(dest, log_name(n)), fmt.LOG_HEADER)
                 else:
                     self._copy(log_name(n), dest, (size if stop is None else stop) if n == last else None)
+                    if n < last and os.path.exists(self._p(index_name(n))):
+                        self._copy(index_name(n), dest)
             for c, m in keep.items():
                 write_file(os.path.join(dest, savepoint_name(c)), fmt.encode_manifest(m))
             write_file(os.path.join(dest, "MANIFEST.0.tmp"), fmt.encode_manifest(start))

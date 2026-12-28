@@ -12,11 +12,14 @@ from threading import Lock
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from delta_trace_db_disk import _format as fmt
-from delta_trace_db_disk._format import Block, IndexRun, decode_item, encode_row, has_mark, index_key, is_finite
+from delta_trace_db_disk._format import Block, IndexRun, decode_item, decode_values, encode_row, has_mark, index_key, is_finite
+from delta_trace_db_disk._update import apply_edits, apply_updates
 from delta_trace_db_disk.errors import CorruptedError
 
 SMALL_LAYER = 1000
 INDEX_IN_MEMORY = 20_000
+BIG_ROW = 4096  # これより大きな要素は、変わった所だけをログに書く
+EDIT_RATIO = 4  # ただし、変わった所が、要素の大きさの 1/4 を超えたら、全体を書く
 MISSING = object()
 
 
@@ -28,8 +31,90 @@ class Located:
         self.f, self.off, self.size = f, off, size
 
 
+def _raw(v) -> bytes:
+    return v if type(v) is bytes else v.f.read(v.off, v.size)
+
+
+class Below:
+    """塊の中の要素。ログから変更だけを読んだときの、変更する前の中身。"""
+    __slots__ = ("base", "seq", "_size")
+
+    def __init__(self, base: "Base", seq: int):
+        self.base, self.seq, self._size = base, seq, 0
+
+    def load(self) -> Dict[str, Any]:
+        c = Col(0, "")
+        c.base = self.base
+        got = read(c, [self.seq])
+        if self.seq not in got:
+            raise CorruptedError("The log changes an item that does not exist.")
+        return got[self.seq]
+
+    @property
+    def size(self) -> int:
+        if not self._size:
+            self._size = len(encode_row(self.load()))
+        return self._size
+
+
+class Grown:
+    """
+    元の中身と、その後の変更。大きな要素の一部だけを変えたときに、全体を書き直さないために使う。
+    変更の列は、後の状態と共有する。自分の分は最初の n 個だけ。
+    """
+    __slots__ = ("base", "edits", "n", "extra", "item")
+    _recent: List["Grown"] = []
+    _lock = Lock()
+    KEEP = 8  # 組み立てた要素を覚えておく数
+
+    def __init__(self, before, edit):
+        size = len(edit) if type(edit) is bytes else edit.size
+        self.item: Optional[Dict[str, Any]] = None  # 組み立てたもの。共有するので、書き換えてはいけない
+        if type(before) is Grown:
+            self.base, self.extra = before.base, before.extra + size
+            self.edits = before.edits if len(before.edits) == before.n else before.edits[:before.n]
+        else:
+            self.base, self.extra, self.edits = before, size, []
+        self.edits.append(edit)
+        self.n = len(self.edits)
+
+    @property
+    def size(self) -> int:
+        """おおよその大きさ。"""
+        return row_size(self.base) + self.extra
+
+    def load(self) -> Dict[str, Any]:
+        d = load_row(self.base)
+        for e in decode_values(b"[" + b",".join(map(_raw, self.edits[:self.n])) + b"]"):
+            apply_edits(d, e)
+        return d
+
+    def keep(self, item: Dict[str, Any]) -> None:
+        with Grown._lock:
+            self.item = item
+            Grown._recent.append(self)
+            if len(Grown._recent) > Grown.KEEP:
+                Grown._recent.pop(0).item = None
+
+
+def row_size(v) -> int:
+    return len(v) if type(v) is bytes else v.size
+
+
 def load_row(v) -> Dict[str, Any]:
-    return decode_item(v if type(v) is bytes else v.f.read(v.off, v.size))
+    t = type(v)
+    return decode_item(_raw(v)) if t is bytes or t is Located else v.load()
+
+
+def peek(v) -> Dict[str, Any]:
+    """load_row と同じ中身。呼び出し側は、書き換えることも、利用者に渡すこともできない。"""
+    if type(v) is not Grown:
+        return load_row(v)
+    item = v.item
+    if item is None:
+        item = v.load()
+        v.keep(item)
+    return item
 
 
 class Cache:
@@ -221,8 +306,17 @@ def scan(col: Col, fields=None, exact=False) -> Iterator[Tuple[List[int], List[D
         yield part, [load_row(rows[s]) for s in part]
 
 
-def read(col: Col, seqs: Iterable[int], fields=None) -> Dict[int, Dict[str, Any]]:
-    """番号で要素を読む。無い番号は結果に含めない。"""
+def current(col: Col, seq: int):
+    """要素の、読む前の値。無ければ None"""
+    for layer in reversed(col.layers):
+        v = layer.rows.get(seq, MISSING)
+        if v is not MISSING:
+            return v
+    return Below(col.base, seq)
+
+
+def read(col: Col, seqs: Iterable[int], fields=None, shared: bool = False) -> Dict[int, Dict[str, Any]]:
+    """番号で要素を読む。無い番号は結果に含めない。shared が True なら、書き換えてはいけない辞書を返すことがある。"""
     got: Dict[int, Dict[str, Any]] = {}
     groups: Dict[int, List[int]] = {}
     base = col.base
@@ -231,7 +325,7 @@ def read(col: Col, seqs: Iterable[int], fields=None) -> Dict[int, Dict[str, Any]
             v = layer.rows.get(s, MISSING)
             if v is not MISSING:
                 if v is not None:
-                    got[s] = load_row(v)
+                    got[s] = peek(v) if shared else load_row(v)
                 break
         else:
             i = bisect.bisect_left(base.lasts, s)
@@ -395,9 +489,10 @@ class Tx:
                     d.setdefault(k, []).append(s)
         c.layers[-1].ix[field] = d
 
-    def need_format_3(self) -> None:
-        if self.format < 3:
-            self.do("format", 3)  # 0.3.0 までの版では、開かずにエラーになる
+    def need_format(self, version: int) -> None:
+        """この版を扱えない実装が、間違って読まずに、開くときにエラーにするための印。"""
+        if self.format < version:
+            self.do("format", version)
 
     @staticmethod
     def put_back(c: Col, seqs) -> None:
@@ -406,16 +501,18 @@ class Tx:
         c.length += sum(s < c.next for s in seqs)
         c.back = c.back.union(seqs)
 
-    def set_row(self, c: Col, seq: int, value, item: Optional[Dict[str, Any]] = None) -> None:
+    def set_row(self, c: Col, seq: int, value, item: Optional[Dict[str, Any]] = None, edited=None) -> None:
+        """edited は、変わった一番外側の項目。None なら全て。"""
         if seq >= c.next:
             c.next = seq + 1
             c.length += 1
         layer = c.layers[-1]
         layer.rows[seq] = value
-        if c.indexes:
+        fields = c.indexes if edited is None else [f for f in c.indexes if f.split(".")[0] in edited]
+        if fields:
             if item is None:
-                item = load_row(value)
-            for f in c.indexes:
+                item = peek(value)
+            for f in fields:
                 k = index_key(nested(item, f))
                 if k is not None:
                     layer.ix.setdefault(f, {}).setdefault(k, []).append(seq)
@@ -431,9 +528,9 @@ class Tx:
             # 索引を、後で読んだときの値と同じ値で作る
             items = [decode_item(b) if has_mark(b) else x for b, x in zip(data, items)]
             if self.format < 2 and not is_finite(items):
-                self.do("format", 2)  # 0.2.0 までの版では、開かずにエラーになる
+                self.need_format(2)
         if back:
-            self.need_format_3()
+            self.need_format(3)
         sizes = list(map(len, data))
         append = type(seqs) is range and seqs.start >= c.next
         op = ["back" if back else "put", name, seqs.start if append and not back else list(seqs), sizes]
@@ -446,6 +543,60 @@ class Tx:
         self.bytes += sum(sizes)
         if self.spill is not None:
             self.spill(self)
+
+
+    def patch(self, name: str, seqs: List[int], updates, copy, want: bool) -> List[Dict[str, Any]]:
+        """
+        要素の一部だけを変える。大きな要素で、変わる所が少なければ、変わる所だけを書く。
+        want が True なら、変えた後の要素を返す。
+        """
+        c = self._write(name)
+        big, small = [], []
+        for s in seqs:
+            v = current(c, s)
+            (big if type(v) is not Below and row_size(v) >= BIG_ROW else small).append((s, v))
+        rest = read(c, [s for s, _ in small]) if small else {}
+        out = {}
+        puts, edits = [], []  # (番号, 要素), (番号, 変更, 値, 要素, 変わった項目)
+        for s, v in small:
+            new, e = apply_updates(rest[s], updates, copy)
+            b = encode_row(e)
+            # 塊の中の要素の大きさは、書いてみるまで分からない
+            if len(b) * EDIT_RATIO >= BIG_ROW or type(v) is not Below or has_mark(b) or len(row := encode_row(new)) < max(BIG_ROW, EDIT_RATIO * len(b)):
+                puts.append((s, new))
+            else:
+                edits.append((s, b, row, new, {x[0][0] for x in e}))
+        for s, v in big:
+            new, e = apply_updates(peek(v), updates, copy)
+            b = encode_row(e)
+            if has_mark(b):
+                e = decode_values(b)
+                new = apply_edits(load_row(v), e)
+            size = row_size(v)
+            if len(b) * EDIT_RATIO > size or type(v) is Grown and v.extra + len(b) > size - v.extra:
+                puts.append((s, new))
+            else:
+                g = Grown(v, b)
+                g.keep(new)
+                edits.append((s, b, g, new, {x[0][0] for x in e}))
+        if puts:
+            self.put(name, [s for s, _ in puts], [d for _, d in puts])
+            if want:
+                out.update(puts)
+        if edits:
+            self.need_format(4)
+            c = self._write(name)
+            for s, _, v, new, tops in edits:
+                self.set_row(c, s, v, new, tops)
+                if want:
+                    out[s] = load_row(v)
+            data = [b for _, b, _, _, _ in edits]
+            self.ops.append(["edit", name, [s for s, *_ in edits], list(map(len, data))])
+            self.rows += data
+            self.bytes += sum(map(len, data))
+            if self.spill is not None:
+                self.spill(self)
+        return [out[s] for s in seqs] if want else []
 
 
 class State:
@@ -488,10 +639,11 @@ class State:
         self.indexes = tx.indexes
         self.format = tx.format
 
-    def replay_log(self, f, size: int) -> Tuple[int, int, bool]:
+    def replay_log(self, f, size: int, index=None) -> Tuple[int, int, bool]:
         """
         ログを1本適用する。(正しく読めた位置, 適用した確定の数, 最後まで読めたか) を返す。
         確定されていない PART は適用しない。位置は、最後に確定したフレームの終わりを指す。
+        index を渡すと、ログの目次も作る。
         """
         r = fmt.LogReader(f, size)
         good, count, tx = r.pos, 0, None
@@ -499,6 +651,8 @@ class State:
             fr = r.frame_at(r.pos)
             if fr is None:
                 return good, count, False
+            if index is not None:
+                index.add(fr[1], fr[2], r.pos, fr[3], fr[0])
             r.pos, kind, meta, at = fr
             if meta["id"] <= self.commit_id:  # MANIFEST に含まれている
                 good = r.pos
@@ -518,10 +672,17 @@ class State:
     def replay(self, tx: Tx, ops, f, pos: int) -> int:
         """ログの1フレームの変更を適用する。要素は、ログの中の位置だけを覚える。"""
         for op in ops:
-            if op[0] not in ("put", "back"):
+            if op[0] not in fmt.ROW_OPS:
                 tx.apply(op)
                 continue
             c = tx._write(op[1])
+            if op[0] == "edit":
+                for s, n in zip(op[2], op[3]):
+                    e = Located(f, pos, n)
+                    tx.set_row(c, s, Grown(current(c, s), e), None,
+                               {x[0][0] for x in decode_values(_raw(e))} if c.indexes else ())
+                    pos += n
+                continue
             if op[0] == "back":
                 tx.put_back(c, op[2])
             seqs = range(op[2], op[2] + len(op[3])) if type(op[2]) is int else op[2]

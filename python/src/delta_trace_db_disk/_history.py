@@ -3,9 +3,11 @@
 履歴を調べることと、1回の確定だけを元に戻すこと。
 
 履歴は、ログに残っている確定の情報（クエリと Cause）と、変更した要素の番号から読み取る。
-新しい確定から順に調べるときは、ログのファイルを新しい順に開き、必要な件数が揃ったところで止める。
+どの確定がどの要素を変えたかは、ログの目次（_logindex）で調べ、関係のある確定だけを読む。
+コレクション全体を変えた確定の取り消しのように、ある時点の全ての要素が要るときだけ、近い起点からログを適用し直す。
 """
-import json
+import bisect
+import heapq
 import os
 import re
 from collections import deque
@@ -16,12 +18,15 @@ from delta_trace_db import EnumQueryType as T, EnumValueType
 from delta_trace_db.query.nodes import comparison_node as cn, logical_node as ln
 
 from delta_trace_db_disk import _format as fmt, _query as qr, _text
-from delta_trace_db_disk._format import decode_item, encode_json, encode_row
-from delta_trace_db_disk._state import Col, State, read, scan
+from delta_trace_db_disk._format import decode_item, decode_values, encode_json, encode_row
+from delta_trace_db_disk._logindex import DEL, EDIT, PUT, LogIndex, op_name as _name
+from delta_trace_db_disk._state import Below, Col, EMPTY, Grown, Layer, Located, State, read, scan
+from delta_trace_db_disk._update import apply_edits
 from delta_trace_db_disk.errors import CorruptedError
 from delta_trace_db_disk.queries import HistoryQuery, HistoryResult, UndoQuery, UndoResult
 
 BATCH = 5000
+REPLAY_COST = 5  # 要素を1つ目次で探す手間が、確定を適用し直す手間の何倍か
 MAX_CONFLICTS = 10  # 結果に入れる、重なった変更の数
 _ID = re.compile(rb'\{"id":(\d+),')
 _AT = re.compile(rb'"at":"([^"]+)"')
@@ -53,12 +58,6 @@ def _commits(f, size: int, done: int) -> Iterator[Tuple[int, Commit]]:
             parts = []
 
 
-def _name(op: list) -> Optional[str]:
-    """操作が変えるコレクションの名前。"""
-    t = op[0]
-    return None if t in ("q", "format") else op[2] if t in ("new", "copy") else op[1]
-
-
 class Info:
     """1回の確定の情報を、読みやすい形にしたもの。"""
 
@@ -81,7 +80,7 @@ class Info:
                 if op[0] == "q":
                     k = op[1]
                 yield k, op, f, at
-                if op[0] in ("put", "back"):
+                if op[0] in fmt.ROW_OPS:
                     at += sum(op[3])
 
     def names(self) -> List[str]:
@@ -89,7 +88,7 @@ class Info:
 
     def adds(self, k: int, op: list) -> bool:
         """要素を書く操作が、追加かどうか。"""
-        return op[0] == "back" or type(op[2]) is int and not (
+        return op[0] == "back" or op[0] == "put" and type(op[2]) is int and not (
             k < len(self.queries) and self.queries[k]["type"] in REPLACE)
 
     def causes(self) -> List[Dict[str, Any]]:
@@ -112,7 +111,7 @@ class Info:
                 continue
             kind = self.queries[k]["type"] if k < len(self.queries) else self.kind
             o = out.setdefault((k, name), {"type": kind, "target": name, "added": 0, "updated": 0, "deleted": 0})
-            if t in ("put", "back"):
+            if t in fmt.ROW_OPS:
                 o["added" if self.adds(k, op) else "updated"] += len(op[3])
             elif t == "del" and o["deleted"] is not None:
                 o["deleted"] += len(op[2])
@@ -150,17 +149,212 @@ def _undone(marks: Iterable[Tuple[int, int, bool]]) -> Dict[int, int]:
     return out
 
 
+class _Slow(Exception):
+    """目次だけでは、過去の中身が分からない。"""
+
+
+class Past:
+    """残っている履歴。始めた後の変更は含まない。"""
+
+    def __init__(self, engine):
+        self.engine = engine
+        self.bases, logs, self.latest = engine.history_files()
+        self.oldest: int = self.bases[0][0]["commit"]
+        # 確定の無いログは除く
+        self.logs = [(x, *y) for y in logs if (x := self._first(y[1])) is not None]  # (最初の確定, ログの番号, ファイル, 大きさ)
+
+    @staticmethod
+    def _first(f) -> Optional[int]:
+        b = f.read(len(fmt.LOG_HEADER) + fmt.FRAME.size + 4, 40)
+        if not b:
+            return None
+        m = _ID.match(b)
+        if m is None:
+            raise CorruptedError(f"{os.path.basename(f.path)} is damaged.")
+        return int(m[1])
+
+    def index(self, i: int) -> LogIndex:
+        return self.engine.log_index(*self.logs[i][1:])
+
+    def at(self, commit: int) -> int:
+        """確定があるログが、何番目か。"""
+        return max(bisect.bisect_right(self.logs, commit, key=lambda x: x[0]) - 1, 0)
+
+    def parts(self, i: int, x: LogIndex, commit: int) -> Commit:
+        f, size = self.logs[i][2:]
+        r = fmt.LogReader(f, size)
+        r.pos = x.frames[commit - x.first]
+        out: Commit = []
+        while True:
+            fr = r.raw_frame_at(r.pos)
+            if fr is None:
+                raise CorruptedError(f"{os.path.basename(f.path)} is damaged at {r.pos}.")
+            r.pos, kind, meta, at = fr
+            out.append((meta, f, at))
+            if kind == fmt.COMMIT:
+                return out
+
+    def info(self, commit: int) -> Info:
+        i = self.at(commit)
+        return Info(commit, self.parts(i, self.index(i), commit))
+
+    def newest_first(self, before: int) -> Iterator[Tuple[int, Commit]]:
+        """before より前の確定を、新しい順に返す。"""
+        for i in range(self.at(before - 1), -1, -1):
+            x = self.index(i)
+            for c in range(min(before - 1, x.last), max(x.first - 1, self.oldest), -1):
+                yield c, self.parts(i, x, c)
+
+    def undos(self, after: int) -> List[Tuple[int, int, bool]]:
+        """after より後にあった取り消しの (確定, 対象, 一部だけか)"""
+        return [tuple(u) for i in range(self.at(after + 1), len(self.logs)) for u in self.index(i).undos if u[0] > after]
+
+    def base(self, before: int) -> Tuple[Dict[str, Any], Any]:
+        """before より前で、一番近い起点。"""
+        return max((b for b in self.bases if b[0]["commit"] < before), key=lambda b: b[0]["commit"])
+
+    def changed_by(self, name: str, after: int) -> Iterator[int]:
+        """after より後の、コレクションを変えた確定を、新しい順に返す。"""
+        for i in range(len(self.logs) - 1, self.at(after + 1) - 1, -1):
+            x = self.index(i)
+            t = x.touches(name)
+            if t is not None:
+                ops = {*t.op, *(m[0] for m in t.many), *(s[0] for s in t.special if s[1][0] not in ("index", "noindex"))}
+                last = 0
+                for op in sorted(ops, reverse=True):
+                    c = x.commit_of(op)
+                    if c <= after:
+                        return
+                    if c != last:
+                        yield c
+                    last = c
+
+    def remade(self, name: str, after: int) -> Iterator[int]:
+        """after より後の、コレクションを作り直したか消した確定を、新しい順に返す。"""
+        for i in range(len(self.logs) - 1, self.at(after + 1) - 1, -1):
+            x = self.index(i)
+            t = x.touches(name)
+            for op, what in reversed(t.special if t is not None else ()):
+                if what[0] in ("new", "drop", "copy") and x.commit_of(op) > after:
+                    yield x.commit_of(op)
+
+    def last_touch(self, name: str, seq: int, after: int, skip: Set[int]) -> Optional[int]:
+        """after より後で、最後に要素を変えた確定。skip の確定は数えない。"""
+        for i in range(len(self.logs) - 1, self.at(after + 1) - 1, -1):
+            x = self.index(i)
+            t = x.touches(name)
+            if t is None:
+                continue
+            ops = [op for _, op, _, _, _ in x.events(self.logs[i][2], name, [seq])]
+            ops += [op for op, what in t.special if what[0] not in ("serial", "index", "noindex")]
+            for op in sorted(ops, reverse=True):
+                c = x.commit_of(op)
+                if c <= after:
+                    return None
+                if c not in skip:
+                    return c
+        return None
+
+    def around(self, name: str, seqs: Iterable[int], commit: int) -> Tuple[Optional[Col], Optional[Col]]:
+        """
+        確定の直前と直後の、コレクションの状態。中身が正しいのは seqs の要素だけ。
+        ログの目次から、要素ごとに最後の変更を探すので、履歴の長さにほとんど影響されない。
+        """
+        m, files = self.base(commit)
+        state = _load(m, files, {name})
+        first, last = self.at(m["commit"] + 1), self.at(commit)
+        seqs = set(seqs)
+        if len(seqs) * (last - first + 1) * REPLAY_COST > commit - m["commit"] + 20000:
+            raise _Slow  # 始めから適用し直すほうが速い
+        a = state.cols.get(name)
+        b, since = a, (-1, 0)  # 今のコレクションが始まった所
+        limits = []
+        whole: List[Tuple[int, int, list]] = []
+        for i in range(first, last + 1):
+            x = self.index(i)
+            t = x.touches(name)
+            whole += [(i, *s) for s in t.special if x.commit_of(s[0]) > m["commit"]] if t is not None else []
+        lo, hi = self.index(last).ops_of(commit)
+        for i, op, what in whole:
+            if (i, op) >= (last, hi):
+                break
+            if (i, op) >= (last, lo) and not limits:
+                limits.append((b, since))
+            if what[0] == "copy":
+                raise _Slow
+            if what[0] in ("new", "clear", "drop"):
+                c = None if what[0] == "drop" else Col(what[1], name) if what[0] == "new" else b.copy()
+                if c is not None:
+                    c.base = EMPTY
+                b, since = c, (i, op)
+        if not limits:
+            limits.append((b, since))
+        limits.append((b, since))
+        rows: List[Dict[int, Any]] = [{}, {}]
+        for i in range(first, last + 1):
+            x, f = self.index(i), self.logs[i][2]
+            for s, op, k, at, size in x.events(f, name, seqs):
+                if x.commit_of(op) <= m["commit"]:
+                    continue
+                for j, end in ((0, lo), (1, hi)):
+                    c, start = limits[j]
+                    if c is None or (i, op) < start or (i, op) >= (last, end):
+                        continue
+                    now = Located(f, at, size)
+                    if k == EDIT:
+                        old = rows[j].get(s)
+                        now = Grown(old if old is not None else Below(c.base, s), now)
+                    rows[j][s] = None if k == DEL else now
+        out = []
+        for (c, _), r in zip(limits, rows):
+            if c is not None:
+                c = c.copy()
+                c.layers = (Layer(),)
+                c.layers[0].rows = r
+            out.append(c)
+        return out[0], out[1]
+
+
+def _seqs(info: Info, name: str) -> Set[int]:
+    """確定が書いた、または消した要素の番号。"""
+    out: Set[int] = set()
+    for _, op, _, _ in info.ops():
+        if _name(op) == name and op[0] in (*fmt.ROW_OPS, "del"):
+            out.update(range(op[2], op[2] + len(op[3])) if type(op[2]) is int else op[2])
+    return out
+
+
+def states_of(past: Past, info: Info, names: Set[str]) -> Tuple[Dict[str, Col], Dict[str, Col]]:
+    """確定の直前と直後の状態。コレクションを丸ごと変えていなければ、変えた要素だけが正しい。"""
+    a, b = {}, {}
+    try:
+        for n in names:
+            if info.whole(n):
+                raise _Slow
+            x, y = past.around(n, _seqs(info, n), info.id)
+            if x is not None:
+                a[n] = x
+            if y is not None:
+                b[n] = y
+        return a, b
+    except _Slow:
+        out: List[Any] = []
+        states_around(past, [info.id], names, lambda _, x, y: out.extend((x, y)))
+        return out[0], out[1]
+
+
 # ---------------------------------------------------------------- 検索
 def _must_have(node) -> Optional[bytes]:
-    """条件に合う要素の JSON が、必ず含むバイト列。分からなければ None"""
+    """条件に合う要素の JSON が、必ず含むバイト列（項目名と値）。分からなければ None"""
     if isinstance(node, ln.AndNode):
         return max(filter(None, map(_must_have, node.conditions)), key=len, default=None)
     if type(node) is cn.FieldEquals and node.v_type == EnumValueType.auto_:
         v = node.value
+        k = encode_json(node.field.split(".")[-1]) + b":"
         if isinstance(v, str) and v:
-            return encode_json(v)
+            return k + encode_json(v)
         if type(v) is int and 0 <= v < 1 << 50:  # 5.0 とも等しい
-            return str(v).encode()
+            return k + str(v).encode() if v else k  # 0 は -0.0 とも等しい
     return None
 
 
@@ -174,19 +368,20 @@ class _More(Exception):
 class _ItemTracker:
     """条件に一度でも合った要素を、番号で追いかける。"""
 
-    def __init__(self, q: HistoryQuery, names: Set[str], base):
+    def __init__(self, q: HistoryQuery, names: Set[str], past: Past):
         self.q = q
+        self.past = past
         self.names = names
         self.must = _must_have(q.item_node)
         self.match = q.item_node.evaluate
         self.alive: Dict[str, Dict[int, Any]] = {n: {} for n in names}  # 番号 -> 今の中身。消えていれば None
-        m, files = base
+        self.tops = qr._tops(qr.node_fields(q.item_node))
+        m, files = past.bases[0]
         state = _load(m, files, names)
         for name, c in state.cols.items():
-            for ss, ds in scan(c, None if q.with_changes else qr._tops(qr.node_fields(q.item_node))):
-                for s, d in zip(ss, ds):
-                    if self.match(d):
-                        self.alive[name][s] = d
+            seqs = [x for ss, ds in scan(c, self.tops) for x, d in zip(ss, ds) if self.match(d)]
+            for k in range(0, len(seqs), BATCH):
+                self.alive[name].update(read(c, seqs[k:k + BATCH]))
 
     def feed(self, info: Info) -> List[Tuple[Any, Any, int]]:
         """対象のコレクションの、追いかけている要素の (前, 後, 番号)。この確定で初めて条件に合った要素の前は UNKNOWN"""
@@ -220,6 +415,19 @@ class _ItemTracker:
                         if self.match(d):
                             touch(name, s, None if info.adds(k, op) else UNKNOWN)
                             rows[s] = d
+            elif t == "edit":
+                for s, n in zip(op[2], op[3]):
+                    e = decode_values(f.read(at, n))
+                    at += n
+                    if s in rows:
+                        touch(name, s)
+                        if rows[s] is not None:
+                            rows[s] = apply_edits(decode_item(encode_row(rows[s])), e)
+                    elif self.tops is None or any(x[0][0] in self.tops for x in e):
+                        d = self.after(info, name, s)  # 変わった所だけでは、条件に合うかどうかが分からない
+                        if self.match(d):
+                            touch(name, s, UNKNOWN)
+                            rows[s] = d
             elif t == "del":
                 for s in op[2]:
                     if s in rows:
@@ -244,6 +452,64 @@ class _ItemTracker:
         now = self.alive.get(self.q.target, {})
         done += [(b, now.get(s), s) for (_, s), b in before.items()]
         return [x for x in done if x[0] is not None or x[1] is not None]
+
+
+    def after(self, info: Info, name: str, seq: int) -> Dict[str, Any]:
+        try:
+            _, c = self.past.around(name, [seq], info.id)
+        except _Slow:
+            _, cols = states_of(self.past, info, {name})
+            c = cols[name]
+        return read(c, [seq])[seq]
+
+    def commits(self, i: int) -> Optional[Iterator[int]]:
+        """i 番目のログで、feed する必要がある確定。全てなら None"""
+        if self.must is None or len(self.names) > 1:
+            return None
+        return self._commits(i, self.past.index(i))
+
+    def _commits(self, i: int, x: LogIndex) -> Iterator[int]:
+        name, rows = self.q.target, self.alive[self.q.target]
+        t = x.touches(name)
+        if t is None:
+            return
+        wait = {x.commit_of(s[0]) for s in t.special}
+        wait.update(x.commit_of(op) for op, k in zip(t.op, t.kind) if k == EDIT)
+        wait.update(x.commit_of(m[0]) for m in t.many if m[1] == EDIT)
+        f, size = self.past.logs[i][2:]
+        pos, step, n = x.frames[0], 8 << 20, len(self.must)
+        while pos < size:  # 値が書かれている所を探す
+            b = f.read(pos, min(step, size - pos))
+            j = b.find(self.must)
+            while j >= 0:
+                k = bisect.bisect_right(x.frames, pos + j)
+                wait.add(x.first + k - 1)
+                if k == len(x.frames):
+                    break
+                j = b.find(self.must, max(x.frames[k] - pos, j + 1))
+            pos += max(len(b) - n + 1, 1) if len(b) == step else len(b)
+        known: Set[int] = set()
+
+        def follow(after: int) -> None:
+            """追いかけている要素の、これより後の変更を加える。"""
+            new = [s for s in rows if s not in known]
+            known.update(new)
+            for _, op, _, _, _ in x.events(f, name, new):
+                c = x.commit_of(op)
+                if c > after and c not in wait:
+                    wait.add(c)
+                    heapq.heappush(heap, c)
+
+        heap = sorted(wait)
+        follow(0)
+        while heap:
+            c = heapq.heappop(heap)
+            n = len(rows)
+            if c > self.past.oldest:
+                yield c  # この間に feed される
+            if len(rows) != n or known - rows.keys():
+                known &= rows.keys()  # コレクションが作り直されると、番号の意味が変わる
+                follow(c)
 
 
 def search(engine, q: HistoryQuery) -> HistoryResult:
@@ -271,10 +537,9 @@ def _word_filter(w: _text.Word) -> Optional[Callable[[bytes, bytes], bool]]:
 
 
 def _search(engine, q: HistoryQuery, names: Set[str]) -> HistoryResult:
-    bases, logs, latest = engine.history_files()
-    done = bases[0][0]["commit"]
-    tracker = _ItemTracker(q, names, bases[0]) if q.item_node is not None else None
-    forward = q.oldest_first or tracker is not None
+    past = Past(engine)
+    done = past.oldest
+    tracker = _ItemTracker(q, names, past) if q.item_node is not None else None
     want = None if q.limit is None else q.limit + 1
     words = [w for w in _text.words(q.text) if not w.phrase] if q.text else []
     if q.text and not words:
@@ -282,7 +547,6 @@ def _search(engine, q: HistoryQuery, names: Set[str]) -> HistoryResult:
     since, until = ((t.isoformat(timespec="microseconds") if t else None) for t in (q.since, q.until))
     need = [encode_json(v) for v in (q.who, q.serial, q.target if tracker is None else None) if v is not None]
     filters = [f for f in map(_word_filter, words) if f is not None]
-    marks: List[Tuple[int, int, bool]] = []
 
     def quick(n: int, parts: Commit) -> bool:
         """JSON を読まずに分かる範囲で、合わないものを除く。"""
@@ -321,50 +585,56 @@ def _search(engine, q: HistoryQuery, names: Set[str]) -> HistoryResult:
             return True
         return False
 
-    def visit(f, size) -> Iterator[Tuple[Info, Any]]:
-        for n, parts in _commits(f, size, done):
-            info = None
-            if b'"kind":"undo"' in parts[-1][0]:
-                info = Info(n, parts)
-                marks.append((n, info.undo_of, bool(info.meta.get("partial"))))
-            changes = None
+    def visit(i: int) -> Iterator[Tuple[Info, Any]]:
+        """i 番目のログの、合う確定を古い順に返す。"""
+        some = tracker.commits(i) if tracker is not None else None
+        if some is None:
+            source = _commits(*past.logs[i][2:], done)
+        else:
+            x = past.index(i)
+            source = ((c, past.parts(i, x, c)) for c in some)
+        for n, parts in source:
+            info = changes = None
             if tracker is not None:
-                changes = tracker.feed(info or (info := Info(n, parts)))
+                changes = tracker.feed(info := Info(n, parts))
                 if not changes:
                     continue
             if quick(n, parts) and match(info or (info := Info(n, parts))):
                 yield info, changes
 
-    if forward and q.oldest_first:
-        found = []
-        for _, f, size in logs:  # 取り消されたかどうかを知るために、件数が揃っても最後まで調べる
-            for x in visit(f, size):
-                if want is None or len(found) < want:
-                    found.append(x)
-    elif forward:
-        last: deque = deque(maxlen=want)
-        for _, f, size in logs:
-            last.extend(visit(f, size))
-        found = list(reversed(last))
+    found: List[Tuple[Info, Any]] = []
+    if tracker is not None or q.oldest_first:
+        last: deque = deque(maxlen=None if q.oldest_first else want)
+        for i in range(len(past.logs)):  # 要素を追いかけるには、始めから順に調べる必要がある
+            for x in visit(i):
+                last.append(x)
+                if q.oldest_first and len(last) == want:
+                    break
+            if q.oldest_first and len(last) == want:
+                break
+        found = list(last) if q.oldest_first else list(reversed(last))
     else:
-        found = []
-        for _, f, size in reversed(logs):
-            found += reversed(list(visit(f, size)))
-            if want is not None and len(found) >= want or q.commit_id is not None and found:
+        before = min(x for x in (past.latest + 1, q.before_commit, q.commit_id and q.commit_id + 1) if x is not None)
+        for n, parts in past.newest_first(before) if before > done + 1 and q.commit_id != 0 else ():
+            if since is not None and _AT.search(parts[-1][0])[1].decode() < since:
+                break  # 時刻は後戻りしない
+            if quick(n, parts) and match(info := Info(n, parts)):
+                found.append((info, None))
+                if len(found) == want:
+                    break
+            if q.commit_id is not None:
                 break
     more = want is not None and len(found) >= want
     if want is not None:
         found = found[:q.limit]
-    undone = _undone(marks)
+    undone = _undone(past.undos(min(i.id for i, _ in found))) if found else {}
     out = []
-    changed = _changes(bases, logs, [i for i, _ in found], q) if q.with_changes and tracker is None else {}
-    unknown = [i.id for i, items in found if items and any(b is UNKNOWN for b, _, _ in items)] if q.with_changes else []
+    changed = _changes(past, [i for i, _ in found], q) if q.with_changes and tracker is None else {}
     old: Dict[int, Dict[int, Any]] = {}
-    if unknown:
-        def each(info, before, _):
-            seqs = [s for b, _, s in dict((i.id, x) for i, x in found)[info.id] if b is UNKNOWN]
-            old[info.id] = read(before[q.target], seqs)
-        states_around(bases, logs, unknown, names, each)
+    for info, items in found if q.with_changes else ():
+        seqs = [s for b, _, s in items or () if b is UNKNOWN]
+        if seqs:
+            old[info.id] = read(states_of(past, info, {q.target})[0][q.target], seqs)
     for info, items in found:
         d = info.entry()
         if info.id in undone:
@@ -407,17 +677,17 @@ def _fixed(state: State) -> Dict[str, Col]:
     return out
 
 
-def states_around(bases, logs, wanted: Iterable[int], names: Set[str],
+def states_around(past: Past, wanted: Iterable[int], names: Set[str],
                   each: Callable[[Info, Dict[str, Col], Dict[str, Col]], None]) -> None:
-    """wanted の確定ごとに、each(情報, 直前の状態, 直後の状態) を呼ぶ。"""
+    """wanted の確定ごとに、each(情報, 直前の状態, 直後の状態) を呼ぶ。近い起点から、全てのログを適用する。"""
     left = set(wanted)
     first, last = min(left), max(left)
     names = set(names)
     while True:
-        m, files = max((b for b in bases if b[0]["commit"] < first), key=lambda b: b[0]["commit"])
+        m, files = past.base(first)
         state = _load(m, files, names)
         try:
-            for n, f, size in logs:
+            for _, n, f, size in past.logs:
                 if n < m["log"]:
                     continue
                 for c, parts in _commits(f, size, m["commit"]):
@@ -443,13 +713,7 @@ def item_changes(info: Info, name: str, a: Optional[Col], b: Optional[Col]) -> I
             for ss, ds in scan(b):
                 yield [(s, None, d) for s, d in zip(ss, ds)]
             return
-        seqs: Set[int] = set()
-        for op in ops:
-            if op[0] in ("put", "back"):
-                seqs.update(range(op[2], op[2] + len(op[3])) if type(op[2]) is int else op[2])
-            elif op[0] == "del":
-                seqs.update(op[2])
-        order = sorted(seqs)
+        order = sorted(_seqs(info, name))
         for i in range(0, len(order), BATCH):
             part = order[i:i + BATCH]
             x, y = read(a, part), read(b, part)
@@ -461,7 +725,7 @@ def item_changes(info: Info, name: str, a: Optional[Col], b: Optional[Col]) -> I
                 yield [(s, d, None) if gone else (s, None, d) for s, d in zip(ss, ds)]
 
 
-def _changes(bases, logs, found: List[Info], q: HistoryQuery) -> Dict[int, List[Dict[str, Any]]]:
+def _changes(past: Past, found: List[Info], q: HistoryQuery) -> Dict[int, List[Dict[str, Any]]]:
     out: Dict[int, List[Dict[str, Any]]] = {}
     if not found or q.max_changes == 0:
         return out
@@ -476,8 +740,18 @@ def _changes(bases, logs, found: List[Info], q: HistoryQuery) -> Dict[int, List[
                 if len(got) >= q.max_changes:
                     return
 
-    names = {q.target} if q.target is not None else {n for i in found for n in i.names()}
-    states_around(bases, logs, [i.id for i in found], names, each)
+    used = lambda i: {q.target} if q.target is not None else set(i.names())
+    slow = []
+    for i in found:
+        try:
+            if any(map(i.whole, used(i))):
+                raise _Slow
+            cols = {n: past.around(n, _seqs(i, n), i.id) for n in used(i)}
+            each(i, {n: a for n, (a, _) in cols.items()}, {n: b for n, (_, b) in cols.items()})
+        except _Slow:
+            slow.append(i)
+    if slow:  # 同じログを何度も適用し直さないよう、まとめて調べる
+        states_around(past, [i.id for i in slow], {n for i in slow for n in used(i)}, each)
     return out
 
 
@@ -548,57 +822,35 @@ def undo(engine, q: UndoQuery, allowed: Callable[[str, str], bool], changed: Lis
 def _undo(engine, q: UndoQuery, allowed, changed: List[str]) -> UndoResult:
     n = q.commit_id
     seen = engine.state.cols  # この辞書は、確定のたびに新しいものに置き換わる
-    bases, logs, latest = engine.history_files()
-    oldest = bases[0][0]["commit"]
+    past = Past(engine)
+    oldest, latest = past.oldest, past.latest
     if n > latest:
         raise _Refused(f"Commit {n} does not exist. The last commit is {latest}.")
     if n <= oldest:
         raise _Refused(f"Commit {n} cannot be undone, because the history up to commit {oldest} has been purged.")
-    info: Optional[Info] = None
-    later: List[Tuple[int, str, List[str], bool, Any]] = []  # 後の確定の (番号, 時刻, 名前, 作り直しを含むか, Cause)
-    marks = []
-    start = max((i for i, (_, f, size) in enumerate(logs) if (x := next(_commits(f, size, oldest), None)) and x[0] <= n),
-                default=0)
-    for _, f, size in logs[start:]:
-        for c, parts in _commits(f, size, max(n - 1, oldest)):
-            i = Info(c, parts)
-            if c == n:
-                info = i
-                continue
-            names = list(dict.fromkeys(x for _, op, _, _ in i.ops()
-                                       if (x := _name(op)) and op[0] not in ("index", "noindex")))
-            again = any(op[0] in ("new", "drop", "copy") for _, op, _, _ in i.ops())
-            later.append((c, i.at, names, again, (i.causes() or [None])[0]))
-            if i.undo_of is not None:
-                marks.append((c, i.undo_of, bool(i.meta.get("partial"))))
-    if info is None:
-        raise CorruptedError(f"Commit {n} is missing.")
-    undone = _undone(marks)
+    info = past.info(n)
+    undone = _undone(past.undos(n))
     if n in undone:
         raise _Refused(f"Commit {n} has already been undone by commit {undone[n]}.")
     if info.kind in ("create_index", "drop_index"):
         raise _Refused(f"Commit {n} ({info.kind}) did not change any item. Use drop_index or create_index.")
     # 後の確定どうしで取り消し合ったものは、無かったのと同じ
     canceled = {x for target, by in undone.items() if target > n for x in (target, by)}
-    alive = [x for x in later if x[0] not in canceled]
 
-    def last_change(name: str, only_again: bool = False):
-        return next((x for x in reversed(alive) if name in x[2] and (x[3] or not only_again)), None)
+    def last_change(name: str, only_again: bool = False) -> Optional[int]:
+        """name を最後に変えた確定。only_again が True なら、作り直したものだけを数える。"""
+        return next((c for c in (past.remade(name, n) if only_again else past.changed_by(name, n)) if c not in canceled), None)
 
-    def conflict(name: str, by, item=None, fields=None) -> Dict[str, Any]:
-        d = {"target": name, "commitId": by[0] if by else None, "time": by[1] if by else None,
-             "cause": by[4] if by else None, "item": item}
+    def conflict(name: str, by: Optional[int], item=None, fields=None) -> Dict[str, Any]:
+        i = past.info(by) if by else None
+        d = {"target": name, "commitId": by, "time": i.at if i else None,
+             "cause": (i.causes() or [None])[0] if i else None, "item": item}
         return {**d, "fields": fields} if fields else d
 
     names = info.names()
     whole = {x for x in names if info.whole(x)}
     blocked: List[Dict[str, Any]] = []
-    around: Dict[str, Dict[str, Col]] = {}
-
-    def each(_, before, after):
-        around["before"], around["after"] = before, after
-
-    states_around(bases, logs, [n], set(names), each)
+    before, after = states_of(past, info, set(names))
     conflicts: List[Tuple[str, int, Any, Any]] = []  # (名前, 番号, 今の中身, 重なった項目)
     report: List[Dict[str, Any]] = []
 
@@ -610,18 +862,18 @@ def _undo(engine, q: UndoQuery, allowed, changed: List[str]) -> UndoResult:
         settled = set()
         for name in names:
             if name in whole:
-                if _same_contents(around["after"].get(name), tx.col(name), last_change(name, True) is not None):  # 後の変更があっても、結局は同じ中身
+                if _same_contents(after.get(name), tx.col(name), last_change(name, True) is not None):  # 後の変更があっても、結局は同じ中身
                     settled.add(name)
                 elif last_change(name) or engine.state.cols.get(name) is seen.get(name):
                     # 取り消し合った確定だけでも、入れ違いに取り消すと、変更が残ることがある
-                    by = last_change(name) or next((x for x in reversed(later) if name in x[2]), None)
+                    by = last_change(name) or next(past.changed_by(name, n), None)
                     blocked.append(conflict(name, by))
                 else:
                     raise _Again
         if blocked:
             return None, None
         for name in names:
-            a, b, cur = around["before"].get(name), around["after"].get(name), tx.col(name)
+            a, b, cur = before.get(name), after.get(name), tx.col(name)
             unchanged = name in settled or engine.state.cols.get(name) is seen.get(name) and not last_change(name)
             count = {"target": name, "added": 0, "updated": 0, "deleted": 0}
             gone = False
@@ -635,7 +887,7 @@ def _undo(engine, q: UndoQuery, allowed, changed: List[str]) -> UndoResult:
                 if a is not None:
                     need(name, "add")
                     qr.new_collection(tx, name)
-                    tx.need_format_3()
+                    tx.need_format(3)
                     tx.do("next", name, a.next)
                     for ss, ds in scan(a):
                         if ss:
@@ -704,9 +956,7 @@ def _undo(engine, q: UndoQuery, allowed, changed: List[str]) -> UndoResult:
         return UndoResult(False, conflicts=blocked, conflict_count=len(blocked), error_message=(
             f"Commit {n} ({kinds}) changed a whole collection, and the collection was changed again later. "
             "Undo the later commits first."))
-    last = _last_touch(logs[start:], n, {x[0] for x in alive}, {(x[0], x[1]) for x in conflicts[:MAX_CONFLICTS]})
-    by = {x[0]: x for x in alive}
-    details = [conflict(x, by.get(last.get((x, s))) or last_change(x), item, fields)
+    details = [conflict(x, past.last_touch(x, s, n, canceled) or last_change(x), item, fields)
                for x, s, item, fields in conflicts[:MAX_CONFLICTS]]
     if commit is None:
         changed.clear()
@@ -716,26 +966,3 @@ def _undo(engine, q: UndoQuery, allowed, changed: List[str]) -> UndoResult:
                 "Undo the later commits first, or set skipConflicts to undo only what was not changed later."))
         return UndoResult(False, error_message=f"The items changed by commit {n} already have their previous contents.")
     return UndoResult(True, commit, report, details, len(conflicts))
-
-
-def _last_touch(logs, n: int, alive: Set[int], wanted: Set[Tuple[str, int]]) -> Dict[Tuple[str, int], int]:
-    """wanted の (名前, 番号) ごとに、n より後で最後にそれを変えた確定の番号。"""
-    out: Dict[Tuple[str, int], int] = {}
-    if not wanted:
-        return out
-    by_name: Dict[str, Set[int]] = {}
-    for name, seq in wanted:
-        by_name.setdefault(name, set()).add(seq)
-    for _, f, size in logs:
-        for c, parts in _commits(f, size, n):
-            if c not in alive:
-                continue
-            for _, op, _, _ in Info(c, parts).ops():
-                seqs = by_name.get(_name(op))
-                if not seqs or op[0] in ("serial", "index", "noindex"):
-                    continue
-                if op[0] in ("put", "back", "del"):
-                    seqs = {s for s in seqs if op[2] <= s < op[2] + len(op[3])} if type(op[2]) is int else seqs.intersection(op[2])
-                for s in seqs:
-                    out[_name(op), s] = c
-    return out

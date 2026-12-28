@@ -15,8 +15,11 @@ from delta_trace_db.db.util_non_finite import UtilNonFinite
 
 from delta_trace_db_disk.errors import CorruptedError, UnsupportedFormatError
 
-FORMAT_VERSION = 3  # 扱える形式の版
-FIRST_FORMAT = 1  # 作成したときの版。NaN か無限大を初めて保存するときに 2、消した要素を元の位置に初めて戻すときに 3 になる
+FORMAT_VERSION = 4  # 扱える形式の版
+# 作成したときの版。NaN か無限大を初めて保存するときに 2、消した要素を元の位置に初めて戻すときに 3、
+# 大きな要素の一部だけを初めて書くときに 4 になる
+FIRST_FORMAT = 1
+ROW_OPS = frozenset({"put", "back", "edit"})  # 要素の部分を持つ操作
 BLOCK_ROWS = 1000  # 1つの塊に入れる要素の数の上限
 BLOCK_BYTES = 1 << 20  # 1つの塊の大きさの目安。大きな要素では件数より先に区切る
 INDEX_ROWS = 1024  # 索引の1つの塊に入れる項目の数

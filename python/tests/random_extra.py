@@ -465,6 +465,13 @@ def one_sequence(seed, root, count, steps=50):
         y = r.random()
         if y < .06:
             d.close()
+            for x in os.listdir(path):  # 目次は、無くても壊れていても、結果を変えない
+                if x.endswith(".dtx") and r.random() < .3:
+                    if r.random() < .5:
+                        os.remove(os.path.join(path, x))
+                    else:
+                        with open(os.path.join(path, x), "r+b") as f:
+                            f.truncate(r.randrange(60))
             d = DeltaTraceDiskDatabase(path, **options)
             count["reopened"] += 1
         elif y < .12:

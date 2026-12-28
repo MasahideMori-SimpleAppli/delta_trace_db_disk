@@ -17,13 +17,16 @@ from typing import Any, Dict, Iterable, List, Tuple
 from delta_trace_db_disk import _format as fmt
 from delta_trace_db_disk._files import ReadFile, point, sync_dir, sync_fd, write_file
 from delta_trace_db_disk._format import IndexRun, encode_block, encode_index_block, index_head, index_key
-from delta_trace_db_disk._state import Cache, Col, Files, State, load_row, merged_rows, nested, overlay, patched, scan
+from delta_trace_db_disk._logindex import LogIndex, index_name, make_index
+from delta_trace_db_disk._state import Cache, Col, Files, State, load_row, merged_rows, nested, overlay, patched, \
+    row_size, scan
 from delta_trace_db_disk.errors import CorruptedError
 
 REWRITE_RATIO = 4  # パッチの変更が、塊の件数の 1/4 を超えたら塊を作り直す
 MAX_PATCHES = 8
 SORT_ROWS = 100_000  # 索引を作るときに、一度にメモリで並べ替える項目の数
 MAX_RUNS = 6
+OLD_LOGS = 256 << 20  # 1回の整理で目次を作る、古いログの大きさ
 
 
 def log_name(n: int) -> str:
@@ -107,7 +110,7 @@ def _compact_rows(c: Col, out: Writer, full: bool, move) -> List[list]:
             hit = {s: rows[s] for s in keys[k:e]}
             for s, d in overlay(seqs, ds, hit):
                 v = hit.get(s)
-                build.add(s, d, size if v is None else len(v) if type(v) is bytes else v.size)
+                build.add(s, d, size if v is None else row_size(v))
         else:
             build.flush()
             if changes:
@@ -117,7 +120,7 @@ def _compact_rows(c: Col, out: Writer, full: bool, move) -> List[list]:
     for s in keys[k:]:
         v = rows[s]
         if v is not None:
-            build.add(s, load_row(v), len(v) if type(v) is bytes else v.size)
+            build.add(s, load_row(v), row_size(v))
     build.flush()
     return blocks
 
@@ -246,6 +249,20 @@ def live_bytes(m: Dict[str, Any]) -> Dict[int, int]:
     return use
 
 
+def _index_old_logs(path: str, first: int) -> None:
+    """0.4.0 までの版が残したログの目次を作る。1回の整理が長くならないよう、新しいものから少しずつ。"""
+    left = OLD_LOGS
+    names = set(os.listdir(path))
+    for n in sorted((int(x[4:12]) for x in names if x.startswith("log-") and x.endswith(".dtl")), reverse=True):
+        if n < first and index_name(n) not in names:
+            f = ReadFile(os.path.join(path, log_name(n)))
+            size = os.path.getsize(f.path)
+            left -= size
+            if left < 0 and left + size < OLD_LOGS:
+                return
+            make_index(path, n, LogIndex().extend(f, size), size)
+
+
 def compact(path: str, last_log: int, token: str, full: bool = False) -> Dict[str, Any]:
     """
     MANIFEST と、last_log までのログから、新しい MANIFEST の候補を作る。
@@ -262,9 +279,12 @@ def compact(path: str, last_log: int, token: str, full: bool = False) -> Dict[st
     state.load(m, files)
     for n in range(m["log"], last_log + 1):
         f = ReadFile(os.path.join(path, log_name(n)))
-        _, _, complete = state.replay_log(f, os.path.getsize(f.path))
+        size, index = os.path.getsize(f.path), LogIndex()
+        _, _, complete = state.replay_log(f, size, index)
         if not complete:
             raise CorruptedError(f"{log_name(n)} is damaged.")
+        make_index(path, n, index, size)
+    _index_old_logs(path, m["log"])
     # 半分以上が使われていないファイルからは、残りを新しいファイルへ移す
     use = live_bytes(m)
     sparse = {i for i, n in use.items() if n * 2 < os.path.getsize(os.path.join(path, names[i]))}

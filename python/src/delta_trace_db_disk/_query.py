@@ -24,7 +24,6 @@ from delta_trace_db.query.util_field import UtilField
 from delta_trace_db_disk import _text
 from delta_trace_db_disk._format import index_key, to_jsonable
 from delta_trace_db_disk._state import Col, Tx, lookup, read, scan
-from delta_trace_db_disk._update import apply_updates
 from delta_trace_db_disk.errors import DiskDatabaseError
 from delta_trace_db_disk.queries import EnumExtraQueryType as X, ExtraQueryResult
 
@@ -209,7 +208,7 @@ def match(c: Col, node, extra: Optional[Set[str]] = frozenset(), one: bool = Fal
     if seqs is None:
         source: Iterator = scan(c, fields)
     else:
-        source = _batches(c, seqs, fields)
+        source = _batches(c, seqs, fields, True)
     out: List[Tuple[int, Optional[Dict[str, Any]]]] = []
     for ss, ds in source:
         if one:
@@ -225,10 +224,10 @@ def match(c: Col, node, extra: Optional[Set[str]] = frozenset(), one: bool = Fal
     return out
 
 
-def _batches(c: Col, seqs: List[int], fields=None) -> Iterator[Tuple[List[int], List[Dict[str, Any]]]]:
+def _batches(c: Col, seqs: List[int], fields=None, shared: bool = False) -> Iterator[Tuple[List[int], List[Dict[str, Any]]]]:
     for i in range(0, len(seqs), BATCH):
         part = seqs[i:i + BATCH]
-        got = read(c, part, fields)
+        got = read(c, part, fields, shared)
         part = [s for s in part if s in got]
         yield part, [got[s] for s in part]
 
@@ -490,15 +489,11 @@ def _update(tx: Tx, q: Query, c: Col, changed: List[str]) -> QueryResult:
 def _patch(tx: Tx, q, c: Col, changed: List[str]) -> QueryResult:
     seqs = [s for s, _ in match(c, q.query_node, one=q.type == X.patchOne, keep=False)]
     out: List[Dict[str, Any]] = []
-    for ss, ds in _batches(c, seqs):
+    for part in (seqs[i:i + BATCH] for i in range(0, len(seqs), BATCH)):
         try:
-            for d in ds:
-                apply_updates(d, q.updates, copy_json)
+            out += tx.patch(q.target, part, q.updates, copy_json, q.return_data)
         except ValueError as e:
             return _result(q, c.length, error=str(e))
-        tx.put(q.target, ss, ds)
-        if q.return_data:
-            out += ds
     if seqs:
         changed.append(q.target)
     return _result(q, c.length, out, len(seqs), len(seqs))

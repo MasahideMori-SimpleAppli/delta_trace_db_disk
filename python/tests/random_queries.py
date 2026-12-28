@@ -19,7 +19,7 @@ import time
 
 from delta_trace_db import *
 
-from delta_trace_db_disk import DeltaTraceDiskDatabase, _compact, _engine, _format, _query, _state
+from delta_trace_db_disk import DeltaTraceDiskDatabase, _compact, _engine, _format, _history, _logindex, _query, _state
 
 B = RawQueryBuilder
 T = EnumQueryType
@@ -42,6 +42,10 @@ def small_sizes(r: random.Random) -> None:
     _format.KEY_PREFIX = r.choice([1, 64])
     _state.INDEX_IN_MEMORY = r.choice([0, 5, 1000])
     _state.SMALL_LAYER = r.choice([2, 1000])
+    _state.BIG_ROW = r.choice([1, 60, 4096])
+    _state.EDIT_RATIO = r.choice([0.2, 4])
+    _logindex.MANY = r.choice([1, 3, 64])
+    _history.REPLAY_COST = r.choice([5, 5, 5, 1 << 40])
     _compact.SORT_ROWS = r.choice([3, 1000])
     _compact.MAX_RUNS = r.choice([2, 6])
     _compact.MAX_PATCHES = r.choice([1, 3, 8])

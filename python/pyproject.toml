@@ -21,4 +21,5 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests"]
-testpaths = ["tests/test_database.py", "tests/test_compat.py", "tests/test_format.py", "tests/test_extra.py", "tests/test_server.py"]
+testpaths = ["tests/test_database.py", "tests/test_compat.py", "tests/test_format.py", "tests/test_extra.py", "tests/test_ai_features.py",
+             "tests/test_server.py"]

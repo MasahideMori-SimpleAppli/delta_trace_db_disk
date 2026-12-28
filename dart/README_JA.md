@@ -40,8 +40,6 @@ Git から直接取り込むときは、`path:` の代わりに次のように�
       ref: main
 ```
 
-`main` に入るまでは、`ref: dart-version` としてください。
-
 ## 使い方
 
 ```dart

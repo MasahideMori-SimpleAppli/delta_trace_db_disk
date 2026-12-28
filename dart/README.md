@@ -11,10 +11,10 @@ applications on Windows.
 - A change is on the disk when the query returns a successful result.
 - The history is kept. You can restore any past point, or undo only one commit.
   `HistoryQuery` and `UndoQuery` only exist in this version. With `delta_trace_db`, each server saves the queries by itself and can read the history from them.
-- The files are the same as those of the Python version (0.5.0). Either can open and continue a database made by the other.
+- The files are the same as those of the Python version (0.6.0). Either can open and continue a database made by the other.
 - No other database or native library is used.
 
-Dart 3.8.1 and `delta_trace_db` 0.10.1 (below 0.11) or later are required. It was tested on Windows and Linux.
+Dart 3.8.1 or later and `delta_trace_db` 0.11.1 (below 0.12) are required. It was tested on Windows and Linux.
 macOS, Android and iOS have not been tested. It does not work on the web.
 
 ```dart
@@ -27,6 +27,15 @@ final r = await db.executeQuery<Map<String, dynamic>>(
   RawQueryBuilder.search(target: "users", queryNode: FieldEquals("age", 30)).build(),
 );
 ```
+
+`patch`, `upsert`, `searchText`, `getSchema`, `DryRunQuery`, warnings and the limits of the result work in the same way as in
+`delta_trace_db` 0.11.
+
+## Updating from 0.5.0
+
+The files are the same. `ExtraQuery`, `ExtraQueryResult` and the own `FieldUpdate` were removed, because `delta_trace_db` has them
+now: use `RawQueryBuilder.patch(...).build()` and so on, and `QueryResult`. `patch`, `patchOne`, `upsert` and `searchText` need their own
+permissions. See [CHANGELOG.md](../CHANGELOG.md) (Japanese) for the fixed bugs.
 
 Use `DeltaTraceDiskDatabaseSync` in command line tools. See [flutter_example](../flutter_example) for an application.
 

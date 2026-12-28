@@ -1038,18 +1038,13 @@ class QueryRun<T> {
       for (int i = 0; i < p.source.length; i++)
         MergeSourceIndex(rows[p.source[i]]!, p.sourceKeys[i]),
     ];
-    // 自分自身とのマージでは、インメモリ版と同じく、同じオブジェクトどうしを比べる。
-    // NaN を含むリストやマップは、同じオブジェクトのときだけ等しい
-    final Col from = col(p.base)!.copy();
-    final Iterable<List<Item>> base = rows.containsKey(p.base)
-        ? rows[p.base]!.slices(batchRows)
-        : scan(from).map((chunk) => chunk.items);
+    final Col base = col(p.base)!.copy();
     newCollection(tx, p.output);
     final String? serialKey = p.serialBase == null ? p.serialKey : null;
     bool missing = false;
-    for (final part in base) {
+    for (final chunk in scan(base)) {
       final List<Item> out = [];
-      for (final d in part) {
+      for (final d in chunk.items) {
         final v = UtilField.getNestedFieldValue(d, p.relationKey);
         final Item row = UtilDslEvaluator.run(p.dslTmp, d, [
           for (final s in sources) s.find(v),

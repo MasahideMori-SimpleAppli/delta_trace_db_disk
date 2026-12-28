@@ -256,6 +256,8 @@ def main(kind, mode, driver, seed, seconds):
     random_queries.DeltaTraceDiskDatabase = cls
     # 絵文字と全角文字の前後は、インメモリ版でも Python と Dart で違う（コードポイント順と UTF-16 順）
     random_queries.VALUES[random_queries.VALUES.index("😀")] = "å"
+    # int_ で比べるとき、64ビットを超える小数は、Dart では全て同じ整数になる
+    random_queries.VALUES[random_queries.VALUES.index(1.7976931348623157e308)] = 1e300
     # 1e16 と 1e-7 は、JSON での書き方（文字数）が言語で違うので、maxResultBytes で省かれる数も違う
     sized = seed % 2 == 0
     if sized:
@@ -270,14 +272,9 @@ def main(kind, mode, driver, seed, seconds):
     random_queries.small_sizes = sizes
 
     def query(r, prev):
-        # Python では、同じ NaN のオブジェクトどうしが等しい扱いになることがあり、JSON を通すと変わる
         q = make(r, prev)
         if not sized:
             q.max_result_bytes = None
-        if q.skip_duplicate_keys and "NaN" in json.dumps(q.to_dict()):
-            q.skip_duplicate_keys = None
-        if q.merge_query_params is not None:
-            q.merge_query_params.relation_key, q.merge_query_params.source_keys = "id", ["id"]
         return q
 
     random_queries.query = query

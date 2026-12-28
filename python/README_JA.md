@@ -13,7 +13,7 @@
 ## 必要なもの
 
 - Python 3.12 以上（Linux、macOS）。Windows は未対応です。
-- `delta-trace-db` 0.10.1 以上、0.11 未満（0.10.1 で確認）
+- `delta-trace-db` 0.11.1 以上、0.12 未満（0.11.1 で確認）
 
 ## 使い方
 
@@ -138,17 +138,17 @@ db.execute_query_object(json_from_client, collection_permissions=permissions, al
 
 ### 一部だけの更新、あれば更新・なければ追加、ゆるい検索
 
-`delta_trace_db` 0.10.1 に無いクエリです。`Query` と同じように実行でき、トランザクションや JSON でも使えます。
+`delta_trace_db` 0.11 のクエリです。書き方と結果は、インメモリ版と同じです。
 
 ```python
 F = EnumFieldUpdateType
-db.execute_query(ExtraQuery.patch("tasks", FieldEquals("id", 3), [
+db.execute_query(RawQueryBuilder.patch("tasks", FieldEquals("id", 3), [
     FieldUpdate(F.append_, "log", values=["試験が通った"]),   # リストに加える
     FieldUpdate(F.increment_, "tries", 1),                    # 数を足す
     FieldUpdate(F.set_, "result.speed", "0.2 ms"),            # ネストした項目だけを書く
-]))
-db.execute_query(ExtraQuery.upsert("files", [{"path": "a.py", "status": "done"}], ["path"]))  # path が同じなら更新
-r = db.execute_query(ExtraQuery.search_text("notes", "取り消しの設計", limit=5))               # 近い順
+]).build())
+db.execute_query(RawQueryBuilder.upsert("files", [{"path": "a.py", "status": "done"}], ["path"]).build())  # path が同じなら更新
+r = db.execute_query(RawQueryBuilder.search_text("notes", "取り消しの設計", limit=5).build())               # 近い順
 print(r.result, r.scores)
 ```
 
@@ -158,9 +158,24 @@ print(r.result, r.scores)
   送り仮名の違い（「取消」と「取り消し」）と、末尾の長音の違い（「サーバ」と「サーバー」）は、少し低い点で見つかります。
 - 意味の近さは分かりません（「削除」で「消す」は見つかりません）。同じ意味の言葉は、`"削除|消す|消去"` のように `|` でつないでください。
   つないだ言葉は、1つの言葉として数えます。
-- 権限は、`patch` が `update`、`patch_one` が `update` か `updateOne`、`upsert` が `add` と `update`、`search_text` が `search` です。
-- 0.10.1 のサーバーとクライアントは、これらの種類を知りません。クライアントが `delta_trace_db` 0.10.1 のときは、
-  JSON を自分で作って送り、結果も JSON のまま読んでください。
+- 権限は、`patch`、`patchOne`、`upsert`、`searchText` のそれぞれに要ります。`update` や `search` の権限だけでは使えません。
+
+### 試し実行、警告、概要、結果の大きさ
+
+これも `delta_trace_db` 0.11 の機能で、インメモリ版と同じように使えます。
+
+```python
+q = RawQueryBuilder.delete("tasks", FieldEquals("status", "done")).build()
+r = db.execute_dry_run(DryRunQuery(q))       # 変えずに、何が変わるかを調べる。ディスクにも書かず、他のクエリも待たせない
+print(r.changes)                             # コレクションごとの、増える数、変わる数、消える数と、その例
+
+q.with_warnings = True                       # 項目名の間違いなどを、結果の warnings で知らせる
+q = RawQueryBuilder.get_all("tasks").build()
+q.result_fields, q.max_result_bytes = ["id", "title"], 4000  # 返す項目と大きさ。続きは結果の next_offset から
+db.execute_query(RawQueryBuilder.get_schema("*").build())    # 全てのコレクションの項目、型、値の例
+```
+
+`HistoryQuery` と `UndoQuery` は、試し実行できません。
 
 ### バックアップ
 
@@ -208,7 +223,7 @@ dtdb undo 2 --why "計測の条件が違っていた"
 | `save` | 追加。`match_keys` を付けると、同じものがあれば更新 |
 | `patch`、`delete` | 一部だけの更新、削除。2件以上に当たるときは、`many` を付けないと断る |
 | `history`、`undo` | 誰がなぜ変えたか、1回の変更の取り消し。他の人の変更は、`by_others` を付けないと取り消せない |
-| `query` | `delta_trace_db` のクエリをそのまま実行する |
+| `query` | `delta_trace_db` のクエリをそのまま実行する。`DryRunQuery` なら、変えずに何が変わるかを調べる |
 
 - 変更には理由が必要です。理由と名前は、履歴に残ります。
 - `where` を付けた `find` の結果が1件なら、最後に誰がなぜ変えたか（`last_change`）も返します。Python からは `db.last_change("tasks", node)` です。
@@ -232,14 +247,36 @@ with DeltaTraceDiskDatabase(path) as db, LocalServer(db, level="read", permissio
 
 `delta_trace_db` のドキュメントにある次の注意は、ディスク版でも同じです。
 
-- `update`、`updateOne`、`delete`、`deleteOne`、`renameField`、`mask` の権限があれば、検索の権限が無くても `returnData` で中身を読めます。
+- `update`、`updateOne`、`patch`、`patchOne`、`upsert`、`delete`、`deleteOne`、`renameField`、`mask` の権限があれば、検索の権限が無くても `returnData` で中身を読めます。
 - 信頼できない利用者のクエリに `FieldMatchesRegex` を許すと、時間のかかる正規表現でサーバー全体が止まることがあります。
 - 正規表現の `\w`、`\d`、`$` などは、Dart版と結果が違うことがあります。`^[0-9]+$` のように、文字の範囲を書いてください。
 - `.` を含む項目名は、条件や `skip_duplicate_keys` で指定できません。CSV を取り込んだ後に `renameField` で変えてください。
 
 ## 前の版からの更新
 
-0.1.0 から 0.4.0 で作ったデータベースは、そのまま開けます。`restore_to` は、当時の中身をそのまま復元します。
+0.1.0 から 0.5.0 で作ったデータベースは、そのまま開けます。`restore_to` は、当時の中身をそのまま復元します。
+
+### 0.5.0 から
+
+`delta-trace-db` 0.11.1 に合わせました。ファイル形式は変わらず、記録済みの `patch` や `upsert` の履歴も、検索と取り消しができます。
+直した不具合は [CHANGELOG.md](../CHANGELOG.md) にあります。
+
+**使う側で直すところ**
+
+| 0.5.0 | 0.6.0 |
+|---|---|
+| `ExtraQuery.patch(...)` | `RawQueryBuilder.patch(...).build()`。`patch_one`、`upsert`、`search_text` も同じ |
+| `from delta_trace_db_disk import FieldUpdate` | `from delta_trace_db import FieldUpdate`。`EnumFieldUpdateType` も同じ |
+| `ExtraQueryResult` | `QueryResult`。`scores` もここにある |
+| `q.extra_type` | `q.type`（`EnumQueryType.patch` など） |
+
+- **権限の設定を見直してください。** `patch`、`patchOne`、`upsert`、`searchText` は、それぞれの権限が要るようになりました。
+  0.5.0 では、`update`、`add`、`search` の権限で使えました。足さないと `Operation not permitted.` になります。
+- JSON のクエリの値が間違っているときは、`QueryFormatError`（`ValueError` の一種）になり、どこがどう間違いかを知らせます。
+  今まで無視されていた間違いも、エラーになることがあります。`HistoryQuery` と `UndoQuery` の真偽値も、文字列の `"false"` は受け付けません。
+- 結果の JSON に、`warnings`、`isTruncated`、`nextOffset`、`scores` が増えます。
+
+0.5.0 に戻して開くこともできます。要素を1つも渡さない `upsert` を記録した場合だけ、0.5.0 の `history()` が、その確定で例外になります。
 
 ### 0.4.0 から
 
@@ -281,7 +318,7 @@ NaN か無限大を保存するまでは、0.2.0 に戻して開くこともで�
 ### 履歴のクエリを再実行するとき
 
 条件などの規則が版によって違うため、前の版が記録したクエリを再実行すると、違う中身になることがあります。
-`h.query_version` が `"10"` なら 0.1.0 の記録、`"11"` なら 0.2.0 以降の記録です。
+`h.query_version` が `"10"` なら 0.1.0、`"11"` なら 0.2.0 から 0.5.0、`"12"` なら 0.6.0 以降の記録です。
 当時の中身が必要なときは、再実行ではなく `restore_to` を使ってください。
 
 ## 設定
@@ -390,9 +427,9 @@ AIのために加えた機能の速さです（`bench/bench_extra.py`、0.5.0。
 ## 開発
 
     pip install -e . pytest
-    pytest                                        # delta_trace_db 0.10.1 のテスト（351件）も、この上で実行する
+    pytest                                        # delta_trace_db 0.11.1 のテスト（426件）も、この上で実行する
     python tests/random_queries.py 1 60           # インメモリ版との比較（種、秒数）
-    python tests/random_extra.py 1 60             # 履歴、取り消し、一部だけの更新などを、簡単な手本と比較
+    python tests/random_extra.py 1 60             # 履歴と取り消しを、簡単な手本と比較
     python tests/kill_processes.py 1 60           # 強制終了
     python tests/power_loss.py 1 60               # 電源断の模擬
     python bench/bench.py 100000
@@ -403,7 +440,9 @@ AIのために加えた機能の速さです（`bench/bench_extra.py`、0.5.0。
 
 - `HistoryQuery`、`HistoryResult`、`UndoQuery`、`UndoResult` は、**消さずに残します。** 当面、本体には入れず、ディスク保存版だけで持つと
   決めたものです（2026-12-28）。
-- `ExtraQuery` と `FieldUpdate`（`patch`、`patchOne`、`upsert`、`searchText`）は、本体に同じものが入ったら、本体のものに替えます。
+- それ以外のクエリの種類とクラスは、本体のものを使います。`src/delta_trace_db_disk/_query.py`、`_text.py`、`_update.py` は、
+  本体と同じ結果を、ディスクから少しずつ読んで出すためのものです。本体の変更に合わせてください。
+- `tests/compat/` を、本体の新しい版のテストに入れ替えます。
 
 ファイル形式は [docs/FORMAT.md](../docs/FORMAT.md) にあります。
 

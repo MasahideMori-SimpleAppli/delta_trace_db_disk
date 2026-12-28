@@ -1,0 +1,48 @@
+# 変更履歴
+
+版は言語ごとに付けます。0.6.0 は、Python版と Dart版の両方です。
+
+## 0.6.0
+
+`delta-trace-db` 0.11.1 に合わせました。**ファイル形式は変わりません。** 0.1.0 から 0.5.0 のデータベースは、そのまま開けます。
+
+### 使う側に影響する変更
+
+- `delta-trace-db`（Dart は `delta_trace_db`）0.11.1 以上、0.12 未満が要ります。
+- 本体に同じものが入ったので、`ExtraQuery`、`EnumExtraQueryType`、`ExtraQueryResult` と、自前の `FieldUpdate`、
+  `EnumFieldUpdateType` を無くしました。`RawQueryBuilder.patch(...).build()` などと、`QueryResult` を使ってください。書き換えの表は、
+  [Python版](python/README_JA.md) と [Dart版](dart/README_JA.md) の説明にあります。JSON の形は同じです。
+- **`patch`、`patchOne`、`upsert`、`searchText` は、それぞれの権限が要ります。** 0.5.0 では、`update`、`add`、`search` の権限で使えました。
+  本体と同じにしたものです。`patch` は、項目を消すこともできるためです。
+- JSON のクエリの値が間違っているときは、`QueryFormatError` になり、どこがどう間違いかを知らせます。
+  `HistoryQuery` と `UndoQuery` も同じです。
+- Dart版: 条件の JSON に `value` が無いと、エラーになります。0.5.0 では null と比べていたので、`delete` で、その項目を持たない要素まで
+  消えることがありました（本体 0.11.0 の修正）。
+- `HistoryQuery` と `UndoQuery` は、これまでどおりディスク保存版だけの機能です。
+
+### 加えたもの
+
+本体 0.11 の次の機能が使えます。結果は、インメモリ版と同じです。
+
+- `getSchema`。一部だけを調べる指定（`limit`）では、調べる要素だけを読みます。
+- `DryRunQuery`（`execute_dry_run`、`executeDryRun`）。ディスクには何も書きません。Python版では、他のクエリも待たせません。
+- `withWarnings`、`resultFields`、`maxResultBytes`。大きさを決めたときは、返す分だけを読みます。
+- MCP サーバーと `dtdb` の `query` で、`DryRunQuery` と `getSchema` が使え、間違いと思われるところを知らせます。
+
+### 直した不具合
+
+| 何が起きていたか | 言語 | データへの影響 |
+|---|---|---|
+| `UndoQuery` の JSON で `"skipConflicts": "false"`（文字列）と書くと、真とみなされた。断られるはずの取り消しが、一部だけ行われた。`HistoryQuery` の `oldestFirst` と `withChanges` も同じ | Python | **あり**（取り消しの内容が、指定と違う） |
+| `searchText` と `HistoryQuery` の言葉に長い文章を渡すと、長さの2乗の時間がかかった。2万文字で約6秒。言葉は利用者が書くので、サーバーを止められる | 両方 | なし |
+| 上と同じことが、漢字だけが長く続く文章と、`_` や `-` が長く続く文章（Dart だけ）でも起きた | 両方 | なし |
+| 許される深さ（100段）の端に NaN か無限大がある要素を、自分で書き出した JSON から取り込めなかった | Python | なし（取り込みが失敗し、何も変わらない） |
+| MCP の `find` で、整数と小数が混ざった項目で並べ替えると、理由の分からないエラーになった | Python | なし |
+| `patch` の失敗の理由が、最初に失敗した要素のものではないことがあった | Python | なし |
+| `HistoryQuery` の JSON で、`withChanges` と一緒に `"maxChanges": null` と書くと、例外になった | Python | なし |
+
+速さは、変わっていません（Python版の `bench/bench.py`、5万件で比較）。
+
+## 0.5.0 まで
+
+[python/README_JA.md](python/README_JA.md) の「前の版からの更新」にあります。

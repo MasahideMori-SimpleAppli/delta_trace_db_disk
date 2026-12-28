@@ -12,7 +12,7 @@ A disk-based database for servers that executes the same queries as
 - AIs can use it for their own work: search for the reasons of past changes, undo one change, update parts of an item,
   loose text search, an MCP server and a command.
 
-`delta-trace-db` 0.10.1 (below 0.11) and Python 3.12 or later on Linux or macOS are required. Windows is not supported yet.
+`delta-trace-db` 0.11.1 (below 0.12) and Python 3.12 or later on Linux or macOS are required. Windows is not supported yet.
 
 ```python
 from delta_trace_db import *
@@ -38,10 +38,11 @@ r = db.search_history(HistoryQuery("tasks", item_node=FieldEquals("id", 3), text
 r = db.undo(UndoQuery(1200))   # undoes only commit 1200. Fails and shows the conflicts if it was changed again later
 
 F = EnumFieldUpdateType
-db.execute_query(ExtraQuery.patch("tasks", FieldEquals("id", 3), [
-    FieldUpdate(F.append_, "log", values=["passed"]), FieldUpdate(F.increment_, "tries", 1)]))
-db.execute_query(ExtraQuery.upsert("files", [{"path": "a.py", "status": "done"}], ["path"]))
-r = db.execute_query(ExtraQuery.search_text("notes", "how undo works", limit=5))   # the closest first, with r.scores
+db.execute_query(RawQueryBuilder.patch("tasks", FieldEquals("id", 3), [
+    FieldUpdate(F.append_, "log", values=["passed"]), FieldUpdate(F.increment_, "tries", 1)]).build())
+db.execute_query(RawQueryBuilder.upsert("files", [{"path": "a.py", "status": "done"}], ["path"]).build())
+r = db.execute_query(RawQueryBuilder.search_text("notes", "how undo works", limit=5).build())  # the closest first, with r.scores
+r = db.execute_dry_run(DryRunQuery(query))   # what would change. Nothing is changed or written, and no other query waits
 ```
 
 - `search_text` also finds words with other okurigana (取消 and 取り消し) with a slightly lower score. It does not know the
@@ -56,9 +57,10 @@ r = db.execute_query(ExtraQuery.search_text("notes", "how undo works", limit=5))
   saves the queries by itself, as in the [server example](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_py_server_example),
   so a server that needs the history can provide its own endpoint that reads the saved queries. The disk-based version
   keeps the history in the database, so it provides these queries.
-- `patch` needs the `update` permission, `upsert` needs `add` and `update`, and `search_text` needs `search`.
-- `delta-trace-db` 0.10.1 does not know these types. A client that uses it has to write and read them as JSON,
+- `patch`, `patchOne`, `upsert` and `searchText` need their own permissions. `update` or `search` is not enough.
+- A client that only has `delta-trace-db` writes and reads `HistoryQuery` and `UndoQuery` as JSON,
   such as `{"className": "UndoQuery", "commitId": 1200}`. Omitted keys have their default values.
+- `getSchema`, warnings and the limits of the result work in the same way as in `delta-trace-db` 0.11.
 
 ## For AIs: MCP and the command
 
@@ -97,12 +99,16 @@ dtdb history tasks -w id=0 --changes
 
 ## Notes for servers
 
-- The permissions of queries such as `update` and `delete` also allow reading, by `returnData`.
+- The permissions of queries such as `update`, `patch` and `delete` also allow reading, by `returnData`.
 - Do not allow `FieldMatchesRegex` in queries from untrusted users. A slow pattern can block the whole server.
 
 ## Updating from older versions
 
-- Databases made by 0.1.0 to 0.4.0 can be opened as they are.
+- Databases made by 0.1.0 to 0.5.0 can be opened as they are.
+- From 0.5.0, `ExtraQuery`, `ExtraQueryResult` and the own `FieldUpdate` were removed, because `delta-trace-db` has them now: use
+  `RawQueryBuilder.patch(...).build()` and so on, and `QueryResult`. **Review the permissions**: `patch`, `patchOne`, `upsert` and
+  `searchText` need their own. Wrong values in JSON raise `QueryFormatError` (a `ValueError`) that says where the mistake is.
+  The file format did not change. See [CHANGELOG.md](../CHANGELOG.md) (Japanese) for the fixed bugs.
 - From 0.4.0, `search_text` can return more items, because it also finds words with other okurigana. The database can be
   opened by 0.4.0 again until a `patch` changes a part of an item of 4 KB or more (file format 4). After that, older
   versions raise `UnsupportedFormatError`. The files `log-*.dtx` and `data-*.dtt` only make searches and undos faster.

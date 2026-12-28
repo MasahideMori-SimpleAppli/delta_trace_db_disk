@@ -7,13 +7,13 @@ Windows の Flutter Desktop アプリで使うことを想定しています。
 - 読み書きと検索は全て別の isolate で行います。重い処理の間も、アプリの画面は止まりません。
 - クエリが成功を返した時点で、変更はディスクに保存されています。
 - 履歴が残り、過去のどの時点の内容にも復元できます。1回の変更だけを取り消すこともできます。
-- ファイルは Python版（0.5.0）と同じ形式です。どちらで作ったデータベースも、もう片方でそのまま開いて、続きを書けます。
+- ファイルは Python版（0.6.0）と同じ形式です。どちらで作ったデータベースも、もう片方でそのまま開いて、続きを書けます。
 - 保存の仕組みは全て自前です。他のデータベースやネイティブのライブラリは使いません。
 
 ## 必要なもの
 
 - Dart 3.8.1 以上（Flutter 3.32 以上）。試験をしたのは Dart 3.14 と Flutter 3.50.4 です
-- `delta_trace_db` 0.10.1 以上、0.11 未満
+- `delta_trace_db` 0.11.1 以上、0.12 未満
 
 動作の確認は Windows と Linux で行いました。macOS では試していません。
 Web では使えません。Android と iOS も試していません。
@@ -24,7 +24,7 @@ pub.dev には公開していないので、フォルダか Git のリポジト�
 
 ```yaml
 dependencies:
-  delta_trace_db: ^0.10.1
+  delta_trace_db: ^0.11.1
   delta_trace_db_disk:
     path: ../delta_trace_db_disk/dart
   path_provider: ^2.1.0
@@ -182,10 +182,10 @@ await db.purgeHistory();               // 全ての履歴を削除し、消し�
 
 ### 一部だけの更新、あれば更新・なければ追加、ゆるい検索
 
-`delta_trace_db` 0.10.1 に無いクエリです。`Query` と同じように実行でき、トランザクションにも入れられます。
+`delta_trace_db` 0.11 のクエリです。書き方と結果は、メモリ版と同じです。
 
 ```dart
-await db.executeQuery(ExtraQuery.patch(
+await db.executeQuery(RawQueryBuilder.patch(
   target: "tasks",
   queryNode: FieldEquals("id", 3),
   updates: [
@@ -193,14 +193,34 @@ await db.executeQuery(ExtraQuery.patch(
     FieldUpdate(EnumFieldUpdateType.increment_, "tries", value: 1),
     FieldUpdate(EnumFieldUpdateType.set_, "result.speed", value: "0.2 ms"),
   ],
-));
-await db.executeQuery(ExtraQuery.upsert(
-  target: "files", addData: [{"path": "a.dart", "status": "done"}], matchKeys: ["path"],
-));
-final r = await db.executeQuery(ExtraQuery.searchText(target: "notes", text: "取り消しの設計", limit: 5));
+).build());
+await db.executeQuery(RawQueryBuilder.upsert(
+  target: "files", rawAddData: [{"path": "a.dart", "status": "done"}], matchKeys: ["path"],
+).build());
+final r = await db.executeQuery(
+  RawQueryBuilder.searchText(target: "notes", text: "取り消しの設計", limit: 5).build(),
+); // 点は r.scores
 ```
 
 細かい決まりは Python版と同じです。[python/README_JA.md](../python/README_JA.md) を参照してください。
+
+### 試し実行、警告、概要、結果の大きさ
+
+これも `delta_trace_db` 0.11 の機能で、メモリ版と同じように使えます。
+
+```dart
+final q = RawQueryBuilder.delete(target: "tasks", queryNode: FieldEquals("status", "done")).build();
+final dry = await db.executeDryRun(DryRunQuery(q)); // 変えずに、何が変わるかを調べる。ディスクにも書かない
+print(dry.changes); // コレクションごとの、増える数、変わる数、消える数と、その例
+
+q.withWarnings = true; // 項目名の間違いなどを、結果の warnings で知らせる
+final all = RawQueryBuilder.getAll(target: "tasks").build()
+  ..resultFields = ["id", "title"]
+  ..maxResultBytes = 4000; // 返す項目と大きさ。続きは結果の nextOffset から
+await db.executeQuery(RawQueryBuilder.getSchema(target: "*").build()); // 全てのコレクションの項目、型、値の例
+```
+
+`HistoryQuery` と `UndoQuery` は、試し実行できません。
 
 ### 状態の確認
 
@@ -210,6 +230,24 @@ await db.stats();  // ファイルの大きさ、整理の状況、開いたと�
 ```
 
 記録は、パッケージ `logging` の `delta_trace_db_disk` という名前で出ます。
+
+## 0.5.0 からの更新
+
+`delta_trace_db` 0.11.1 に合わせました。ファイル形式は変わらないので、データベースはそのまま開けます。
+
+| 0.5.0 | 0.6.0 |
+|---|---|
+| `ExtraQuery.patch(...)` | `RawQueryBuilder.patch(...).build()`。`patchOne`、`searchText` も同じ |
+| `ExtraQuery.upsert(addData: ...)` | `RawQueryBuilder.upsert(rawAddData: ...).build()` |
+| `FieldUpdate`、`EnumFieldUpdateType` | 同じ名前で、`delta_trace_db` のものを使う |
+| `ExtraQueryResult` | `QueryResult`。`scores` もここにある |
+| `q.extraType` | `q.type`（`EnumQueryType.patch` など） |
+
+- 権限を使っている場合は、`patch`、`patchOne`、`upsert`、`searchText` のそれぞれの権限を足してください。
+  0.5.0 では、`update`、`add`、`search` の権限で使えました。
+- JSON のクエリの値が間違っているときは、`QueryFormatError`（`ArgumentError` の一種）になり、どこがどう間違いかを知らせます。
+
+直した不具合は [CHANGELOG.md](../CHANGELOG.md) にあります。
 
 ## 設定（`open` の引数）
 
@@ -277,7 +315,7 @@ await db.stats();  // ファイルの大きさ、整理の状況、開いたと�
 
 ```sh
 dart pub get
-dart test                                       # delta_trace_db 0.10.1 のテスト（36ファイル）も、この上で実行する
+dart test                                       # delta_trace_db 0.11.1 のテスト（40ファイル）も、この上で実行する
 dart run test/random_queries.dart 1 60          # メモリ版との比較（種、秒数）
 dart run test/power_loss.dart 1 60              # 電源断の模擬
 dart compile exe test/kill_processes.dart -o kill.exe && ./kill.exe 1 60   # 強制終了
@@ -294,7 +332,9 @@ Flutter の Windows 向けの開発環境（Visual Studio の C++ の部品と�
 
 - `HistoryQuery`、`HistoryResult`、`UndoQuery`、`UndoResult` は、**消さずに残します。** 当面、本体には入れず、ディスク保存版だけで持つと
   決めたものです（2026-12-28）。
-- `ExtraQuery` と `FieldUpdate`（`patch`、`patchOne`、`upsert`、`searchText`）は、本体に同じものが入ったら、本体のものに替えます。
+- それ以外のクエリの種類とクラスは、本体のものを使います。`lib/src/query_run.dart`、`text.dart`、`update.dart` は、
+  本体と同じ結果を、ディスクから少しずつ読んで出すためのものです。本体の変更に合わせてください。
+- `test/compat/` を、本体の新しい版のテストに入れ替えます（`adapter.dart` と `listener_and_sort_test.dart` は残します）。
 
 ファイル形式は [docs/FORMAT.md](../docs/FORMAT.md) にあります。
 

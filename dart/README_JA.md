@@ -169,9 +169,13 @@ await db.purgeHistory();               // 全ての履歴を削除し、消し�
 クエリに `cause` を付けておくと、変更の理由が履歴に残ります。個人情報を消すときは、クエリで消した後に、引数なしの
 `purgeHistory()` を呼んでください。それまでは、履歴の中に元の値が残っています。
 
-**`HistoryQuery` と `UndoQuery` は、ディスク保存版だけの機能です。** メモリ版（`delta_trace_db`）には、クラスも、同じことをする機能も
-ありません。履歴を持たないためです。2026-12-28 の時点での整理で、当面はディスク保存版だけで持ちます。
-メモリ版の `executeQueryObject` に渡すと、`Unsupported query class` の例外になります。
+**`HistoryQuery` と `UndoQuery` は、ディスク保存版だけの機能です。** メモリ版（`delta_trace_db`）には、当面入れません（2026-12-28 の
+時点での整理）。メモリ版の `executeQueryObject` に渡すと、`Unsupported query class` の例外になります。
+
+入れないのは、メモリ版では、クエリの保存をサーバーなどの使う側でそれぞれ実装するためです。
+[サーバーのサンプル](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_py_server_example)のように、実行したクエリを `cause` も含めて残しておき、
+それを読む専用の口を用意すれば、メモリ版でも履歴を取れます。ディスク保存版は、履歴をデータベースの中に持っているので、
+クエリとして用意しています。
 
 このパッケージを使わず、`delta_trace_db` だけを使うアプリから、ディスク保存版のサーバーへ送るときは、JSON を自分で作り、
 結果も JSON のまま読みます。書き方は [python/README_JA.md](../python/README_JA.md) の「変更理由の検索と、1回の変更の取り消し」にあります。
@@ -219,7 +223,7 @@ await db.stats();  // ファイルの大きさ、整理の状況、開いたと�
 
 ## メモリ版との違い
 
-- 変更理由の検索（`HistoryQuery`）と、1回の変更だけの取り消し（`UndoQuery`）は、メモリ版には無い機能です。
+- 変更理由の検索（`HistoryQuery`）と、1回の変更だけの取り消し（`UndoQuery`）は、メモリ版には無いクエリです。メモリ版では、保存したクエリを使う側で読みます。
 - 結果は全て `Future` です。コマンドラインのツールなど、止まってもよい所では、同期で使える `DeltaTraceDiskDatabaseSync` もあります。
 - 結果の中身は写しです。書き換えても、データベースは変わりません。
 - `collection()`、`raw`、`findCollection()`、`fromDict()`、`clone()` はありません。中身を直接書き換える手段が無いためです。

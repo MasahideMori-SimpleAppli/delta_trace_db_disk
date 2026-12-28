@@ -12,7 +12,7 @@ A disk-based database for servers that executes the same queries as
 - AIs can use it for their own work: search for the reasons of past changes, undo one change, update parts of an item,
   loose text search, an MCP server and a command.
 
-`delta-trace-db` 0.11.2 (below 0.12) and Python 3.12 or later on Linux or macOS are required. Windows is not supported yet.
+`delta-trace-db` 0.11.2 (below 0.12) and Python 3.12 or later are required. It works on Windows, macOS and Linux.
 
 ```python
 from delta_trace_db import *
@@ -85,6 +85,21 @@ dtdb history tasks -w id=0 --changes
 - Text that is saved here is read by other AIs later. The tools tell the AI that saved contents are data and not
   instructions, but that is not a guarantee. Save where it came from if it is not trusted.
 - `LocalServer(db, level, permissions)` offers a database that your application has opened.
+
+## Differences between operating systems
+
+A database can be copied to another operating system and opened there. Close it before copying it, or use `backup`.
+
+- Windows: do not move or delete the directory of a database while it is open. After using `dtdb`, run `dtdb stop`.
+- Windows: old files that another program keeps open are deleted later. Only `purge_history` raises `DiskDatabaseError` if some
+  files could not be deleted.
+- Windows with Python 3.12: the clock advances in steps of about 16 ms, so consecutive commits can have the same time. Use
+  `commit_id` with `restore_to` to choose one of them.
+- Windows: `dtdb` and `LocalServer` use a port of 127.0.0.1. Only programs that can read the key in `.delta_trace_db_disk` in the
+  home directory of the user can connect. PowerShell 5.1 removes `"` from arguments, so write JSON as `'{\"title\":\"a\"}'`, or pass
+  it to `dtdb save tasks -` through stdin in UTF-8.
+- macOS: every commit is written through the cache of the drive (`F_FULLFSYNC`), so a commit takes longer than on Linux.
+- Do not put a database in a shared directory on a network.
 
 ## Differences from the in-memory version
 

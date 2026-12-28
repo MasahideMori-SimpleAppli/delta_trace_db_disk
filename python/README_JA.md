@@ -12,7 +12,7 @@
 
 ## 必要なもの
 
-- Python 3.12 以上（Linux、macOS）。Windows は未対応です。
+- Python 3.12 以上。Windows、macOS、Linux で使えます。
 - `delta-trace-db` 0.11.2 以上、0.12 未満
 
 ## 使い方
@@ -201,6 +201,8 @@ MCP に対応したアプリには、次のように登録します。SDK など
 {"mcpServers": {"memory": {"command": "dtdb", "args": ["--db", "/home/me/ai-memory", "--as", "claude-1", "mcp"]}}}
 ```
 
+Windows では、フォルダを `"C:\\Users\\me\\ai-memory"` のように書きます。
+
 シェルからは、同じことがコマンドでできます。
 
 ```sh
@@ -211,6 +213,9 @@ dtdb find tasks "索引"
 dtdb history tasks -w id=0 --changes
 dtdb undo 2 --why "計測の条件が違っていた"
 ```
+
+Windows の PowerShell 5.1 は、引数の中の `"` を取り除きます。JSON は `'{\"title\":\"a\"}'` のように書くか、`save` の要素に `-` を指定して、
+UTF-8 のファイルを標準入力から渡してください（コマンドプロンプトなら `dtdb save tasks - --why "取り込み" < items.json`）。
 
 最初の1つがデータベースのサーバーを裏で起動し、後のものは同じサーバーにつながります。そのため、複数のAIとコマンドが同時に使えます。
 サーバーは、接続が無くなって10分たつと終わります。`dtdb stop` ですぐに止められます。
@@ -241,6 +246,27 @@ from delta_trace_db_disk import LocalServer
 with DeltaTraceDiskDatabase(path) as db, LocalServer(db, level="read", permissions={"notes": Permission([EnumQueryType.search, ...])}):
     ...  # この間、dtdb --db path mcp がつながる
 ```
+
+## OS による違い
+
+同じデータベースのフォルダを、別の OS にコピーして開けます。コピーは、閉じてからか、`backup()` で行ってください。
+
+**Windows**
+
+- 開いている間は、データベースのフォルダを移動したり消したりしないでください。`dtdb` を使った後は、`dtdb stop` で裏のサーバーを止めてください。
+- 他のプログラム（ウイルス対策ソフトなど）が開いているファイルは消せません。少し待ってやり直し、それでも消せない古いファイルは、
+  次の整理か、次に開いたときに消します。`purge_history()` は、消せなかったファイルがあると `DiskDatabaseError` で知らせます。
+- Python 3.12 では、時計の細かさが約16ミリ秒です。続けて行った確定が同じ時刻になることがあるので、1つを正確に選ぶときは、
+  `restore_to` の `time` ではなく `commit_id` を使ってください。
+- `dtdb` と `LocalServer` は、このコンピューターの中だけの通信（127.0.0.1）を使います。利用者のフォルダの `.delta_trace_db_disk` に置いた鍵を
+  持つプログラムだけがつながります。このフォルダは、管理者も読めます。
+
+**macOS**
+
+- 確定のたびに、ディスクの中の一時的な記憶より先まで書き切ります（`F_FULLFSYNC`）。電源断でも変更が残りますが、1回の確定にかかる時間は、
+  Linux より長くなります。多くの変更は、1回の `add` やトランザクションにまとめてください。
+
+ネットワーク上の共有フォルダには置かないでください。違うコンピューターから同時に開くことを、防げない場合があります。
 
 ## サーバーで使うときの注意
 

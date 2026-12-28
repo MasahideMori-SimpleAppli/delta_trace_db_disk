@@ -16,3 +16,26 @@
   - Python: `python/tests/compat/`。`adapter.py` と `conftest.py` は残します。
   - Dart: `dart/test/compat/`。import を `adapter.dart` に替えます。`adapter.dart` と `listener_and_sort_test.dart` は残します。
 - インメモリ版との比較（`random_queries`）と、Python版と Dart版の比較（`dart/test/cross/cross.py`）を行います。
+
+## 3つの OS での試験
+
+どちらのパッケージも、Windows、macOS、Linux の全てで試験を通してから取り込みます。
+
+- **手元**: `python check.py` で、今の OS の試験をまとめて行います。`delta-trace-db` と `pytest`、Dart の試験には `dart` が要ります。
+  片方だけなら `python check.py python long` のように指定します。
+- **GitHub**: Actions の「tests」を選び、「Run workflow」でブランチを選んで動かします。1つの OS だけを選ぶこともできます。
+  非公開のリポジトリでは無料枠を使い、macOS の1分は Linux の約10分、Windows の約6分に当たります。
+  そのため、push では動きません。
+
+OS によって違うところは、次のファイルにまとめています。
+
+- Python: `_files.py`（全ての OS）、`_windows.py`（Windows の API）、`_server.py`（コマンドとサーバーの通信）
+- Dart: `files.dart`（全ての OS）、`native_posix.dart`（Linux と macOS）、`native_windows.dart`
+
+変更するときの注意:
+
+- ファイルを開く、消す、名前を変える、書き切る操作は、`_files.py` と `files.dart` の関数で行います。Windows では、他のプログラムが
+  ファイルを短い間だけ開いていることがあり、やり直しが要ります。
+- `LOCK` の取り方を、Python版と Dart版で変えないでください。同じデータベースを同時に開けないようにするためのものです
+  （`dart/test/cross/lock.py` で確かめます）。
+- Python の `os.open` には、`_files.BINARY` を付けます。付けないと、Windows で改行の文字が変わります。

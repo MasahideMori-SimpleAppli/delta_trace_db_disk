@@ -1,7 +1,7 @@
 # delta_trace_db_disk（Dart版）
 
 [delta_trace_db](https://pub.dev/packages/delta_trace_db) と同じクエリを実行できる、ディスク保存型のデータベースです。
-Windows の Flutter Desktop アプリで使うことを想定しています。
+Flutter Desktop のアプリと、コマンドのプログラムで使うことを想定しています。
 
 - クエリ、結果、権限の確認、集計、CSV、マージは `delta_trace_db` と同じです。
 - 読み書きと検索は全て別の isolate で行います。重い処理の間も、アプリの画面は止まりません。
@@ -15,8 +15,7 @@ Windows の Flutter Desktop アプリで使うことを想定しています。
 - Dart 3.8.1 以上（Flutter 3.32 以上）。試験をしたのは Dart 3.14 と Flutter 3.50.4 です
 - `delta_trace_db` 0.11.2 以上、0.12 未満
 
-動作の確認は Windows と Linux で行いました。macOS では試していません。
-Web では使えません。Android と iOS も試していません。
+Windows、macOS、Linux で使えます。Web では使えません。Android と iOS では試していません。
 
 ## 組み込み方
 
@@ -280,7 +279,7 @@ await db.stats();  // ファイルの大きさ、整理の状況、開いたと�
 - クエリの結果と、書くファイルの中身の意味は同じです。ただし、言語による違いは、メモリ版どうしと同じだけあります。
   絵文字を含む文字列の並び順、正規表現の `\w` や `$`、エラーメッセージの細かい書き方です。
 - 使えるのは1つの isolate からです。Python版のように複数のスレッドから呼ぶ代わりに、呼び出しが順番に並びます。
-- `dtdb` コマンドと MCP サーバーはありません。必要なら、アプリを閉じてから、Linux か macOS の Python版で同じフォルダを開いてください。
+- `dtdb` コマンドと MCP サーバーはありません。必要なら、アプリを閉じてから、Python版で同じフォルダを開いてください。
 - `history()` は、少しずつではなく、まとめて返します。長い履歴では `limit` を指定してください。
 - 名前は Dart の書き方（`executeQuery`）です。
 
@@ -317,6 +316,8 @@ await db.stats();  // ファイルの大きさ、整理の状況、開いたと�
   トランザクションにすると速くなります。
 - Windows では、他のプログラムが開いているファイルは消せません。ウイルス対策ソフトなどが使っている間は少し待ってやり直し、
   それでも消せないものは、次の整理か、次に開いたときに消します。`purgeHistory()` だけは、消せなかったことを例外で知らせます。
+- macOS と iOS では、確定のたびに、ディスクの中の一時的な記憶より先まで書き切ります（`F_FULLFSYNC`）。電源断でも変更が残りますが、
+  1回の確定にかかる時間は長くなります。
 
 ## 開発
 
@@ -331,7 +332,7 @@ python test/cross/cross.py extra alternate driver.exe 1 60                 # Pyt
 dart compile exe benchmark/benchmark.dart -o bench.exe && ./bench.exe 100000 async
 ```
 
-Windows の試験は、GitHub の Actions の「windows」で行います（`.github/workflows/windows.yml`）。
+Windows、macOS、Linux での試験は、GitHub の Actions の「tests」で行います（[docs/DEVELOPMENT.md](../docs/DEVELOPMENT.md)）。
 手元の Windows では、リポジトリの直下の `check_windows.bat` をダブルクリックすると、試験をして `check_result.txt` に結果を書きます。
 Flutter の Windows 向けの開発環境（Visual Studio の C++ の部品と、Windows の開発者モード）が必要です。
 

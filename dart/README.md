@@ -3,8 +3,8 @@
 (ja) 日本語の説明は [README_JA.md](README_JA.md) にあります。こちらのほうが詳しいです。
 
 A disk-based database that executes the same queries as
-[delta_trace_db](https://pub.dev/packages/delta_trace_db). It is made mainly for Flutter Desktop
-applications on Windows.
+[delta_trace_db](https://pub.dev/packages/delta_trace_db). It is made for Flutter Desktop
+applications and command line tools.
 
 - Queries, results, permissions, aggregation, CSV and merging are the same as those of `delta_trace_db`.
 - Reading, writing and searching are done in another isolate, so the screen does not freeze.
@@ -15,8 +15,8 @@ applications on Windows.
 - The files are the same as those of the Python version. Either can open and continue a database made by the other.
 - No other database or native library is needed.
 
-Dart 3.8.1 or later and `delta_trace_db` 0.11.2 (below 0.12) are required. It was tested on Windows and Linux.
-macOS, Android and iOS have not been tested. It does not work on the web.
+Dart 3.8.1 or later and `delta_trace_db` 0.11.2 (below 0.12) are required. It works on Windows, macOS and Linux.
+Android and iOS have not been tested. It does not work on the web.
 
 ```dart
 final dir = await getApplicationSupportDirectory(); // package:path_provider

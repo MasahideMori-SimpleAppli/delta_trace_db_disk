@@ -38,6 +38,7 @@ final int _rdwrCreate = Platform.isMacOS || Platform.isIOS
           0x1000000 // O_RDWR | O_CREAT | O_CLOEXEC
     : 0x2 | 0x40 | 0x80000;
 const int _lockExNb = 2 | 4; // LOCK_EX | LOCK_NB
+const int _unlock = 8; // LOCK_UN
 
 int _openPath(String path, int flags) {
   final List<int> b = utf8.encode(path);
@@ -80,6 +81,9 @@ Object? lockFile(String path) {
 }
 
 void unlockFile(Object lock) {
+  final int fd = (lock as _Lock).fd;
   _closer.detach(lock);
-  _close((lock as _Lock).fd);
+  // 閉じるだけだと、ちょうど起動中の子プロセスが複製を持っている間、ロックが残る
+  _flock(fd, _unlock);
+  _close(fd);
 }

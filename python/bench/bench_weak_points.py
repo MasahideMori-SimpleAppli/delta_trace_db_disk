@@ -9,13 +9,14 @@
 import json
 import os
 import random
-import resource
 import sys
 import tempfile
 import time
 from datetime import datetime, timezone
 
 from delta_trace_db import *
+
+from memory import max_memory_mb
 
 from delta_trace_db_disk import *
 
@@ -119,5 +120,5 @@ def history(path, items, commits):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=os.environ.get("BENCH_DIR")) as tmp:
         o = globals()[sys.argv[1]](os.path.join(tmp, "db"), *map(int, sys.argv[2:]))
-    o["max memory, MB"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
+    o["max memory, MB"] = max_memory_mb()
     print(" ".join(sys.argv[1:]), json.dumps(o, ensure_ascii=False, indent=1))

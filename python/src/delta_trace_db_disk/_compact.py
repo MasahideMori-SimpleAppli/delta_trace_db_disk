@@ -15,7 +15,7 @@ import zlib
 from typing import Any, Dict, Iterable, List, Tuple
 
 from delta_trace_db_disk import _format as fmt
-from delta_trace_db_disk._files import ReadFile, point, sync_dir, sync_fd, write_file
+from delta_trace_db_disk._files import WINDOWS, ReadFile, point, read_file, remove, sync_dir, sync_fd, write_file
 from delta_trace_db_disk._format import IndexRun, encode_block, encode_index_block, index_head, index_key
 from delta_trace_db_disk._logindex import LogIndex, index_name, make_index
 from delta_trace_db_disk._state import Cache, Col, Files, State, load_row, merged_rows, nested, overlay, patched, \
@@ -52,9 +52,10 @@ class Writer:
     def flush(self) -> None:
         self._f.flush()
 
-    def close(self) -> None:
+    def close(self, sync: bool = True) -> None:
         self._f.flush()
-        sync_fd(self._f.fileno())
+        if sync:
+            sync_fd(self._f.fileno())
         self._f.close()
 
 
@@ -194,9 +195,9 @@ def _rebuild_index(c: Col, field: str, out: Writer, files: Files) -> List[Dict[s
         return [_write_run(out, iter(buf))] if buf else []
     if buf:
         flush()
-    tmp.flush()
+    tmp.close(sync=False)
     files.open[-1] = ReadFile(tmp.path)
-    os.remove(tmp.path)
+    remove(tmp.path)
     runs = _merge_runs(files, out, runs)
     del files.open[-1]
     return runs
@@ -268,8 +269,7 @@ def compact(path: str, last_log: int, token: str, full: bool = False) -> Dict[st
     MANIFEST と、last_log までのログから、新しい MANIFEST の候補を作る。
     """
     t0 = time.perf_counter()
-    with open(os.path.join(path, "MANIFEST"), "rb") as f:
-        m = fmt.decode_manifest(f.read())
+    m = fmt.decode_manifest(read_file(os.path.join(path, "MANIFEST")))
     names = {int(k): v for k, v in m["files"].items()}
     fid = m["next_file"]
     out = Writer(path, fid, f"data-{fid:08d}-{token}.dtc")
@@ -310,7 +310,7 @@ def compact(path: str, last_log: int, token: str, full: bool = False) -> Dict[st
     used = live_bytes(new)
     new["files"] = {str(i): names[i] for i in sorted(used)}
     if fid not in used:
-        os.remove(out.path)
+        remove(out.path)
     name = f"MANIFEST.{token}.tmp"
     write_file(os.path.join(path, name), fmt.encode_manifest(new))
     sync_dir(path)
@@ -326,10 +326,11 @@ def main(args: Dict[str, Any]) -> None:
         os._exit(3)
 
     threading.Thread(target=watch, daemon=True).start()
-    try:
-        os.nice(5)
-    except OSError:
-        pass
+    if not WINDOWS:  # Windows では、起動するときに優先度を下げている
+        try:
+            os.nice(5)
+        except OSError:
+            pass
     result = compact(**args)
     sys.stdout.write(json.dumps(result) + "\n")
     sys.stdout.flush()

@@ -12,7 +12,7 @@ from delta_trace_db.query.util_warning import UtilWarning
 
 from delta_trace_db_disk import _history, _query as qr
 from delta_trace_db_disk._engine import Engine
-from delta_trace_db_disk._files import replace_file, sync_fd
+from delta_trace_db_disk._files import long_path, replace_file, sync_fd
 from delta_trace_db_disk._format import decode_item, encode_json, encode_value
 from delta_trace_db_disk._state import scan
 from delta_trace_db_disk.errors import DiskDatabaseError
@@ -658,7 +658,7 @@ class DeltaTraceDiskDatabase:
         path : str | os.PathLike
             The file to write. An existing file is replaced.
         """
-        path = os.path.abspath(os.fspath(path))
+        path = long_path(os.path.abspath(os.fspath(path)))
         tmp = path + ".tmp"
         cols = self._e.snapshot()
         with open(tmp, "wb") as f:
@@ -925,6 +925,8 @@ class DeltaTraceDiskDatabase:
         ------
         ValueError
             If there is no such savepoint.
+        DiskDatabaseError
+            Only on Windows: some old files could not be deleted, because another program is using them.
         """
         return self._e.purge_history(keep_from)
 

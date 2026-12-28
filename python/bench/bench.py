@@ -7,13 +7,15 @@
 import json
 import os
 import random
-import resource
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
 
 from delta_trace_db import *
+
+from memory import max_memory_mb
 
 from delta_trace_db_disk import DeltaTraceDiskDatabase
 
@@ -94,19 +96,15 @@ def main(n: int, kind: str) -> None:
         out["open, ms"] = round((time.perf_counter() - t) * 1000, 1)
         db.close()
         # 開いて検索するだけのプロセスが使うメモリ
-        pid = os.fork()
-        if pid == 0:
-            code = ("import sys;from delta_trace_db import *;from delta_trace_db_disk import *;"
-                    "d=DeltaTraceDiskDatabase(sys.argv[1]);"
-                    "d.execute_query(RawQueryBuilder.search(target='c',query_node=FieldEquals('score',7)).build());"
-                    # ru_maxrss は、fork 元のプロセスの値を引き継ぐので使わない
-                    "print('memory of a process that opens and scans, MB:',"
-                    "int(open('/proc/self/status').read().split('VmHWM:')[1].split()[0])//1024)")
-            os.execve(sys.executable, [sys.executable, "-c", code, path],
-                      dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)))
-        os.waitpid(pid, 0)
+        code = ("import sys;from delta_trace_db import *;from delta_trace_db_disk import *;from memory import max_memory_mb;"
+                "d=DeltaTraceDiskDatabase(sys.argv[1]);"
+                "d.execute_query(RawQueryBuilder.search(target='c',query_node=FieldEquals('score',7)).build());"
+                "print(max_memory_mb())")
+        out["memory of a process that opens and scans, MB"] = int(subprocess.run(
+            [sys.executable, "-c", code, path], env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)),
+            capture_output=True, check=True).stdout)
     else:
-        out["memory, MB"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
+        out["memory, MB"] = max_memory_mb()
     print(kind, n, json.dumps(out, ensure_ascii=False, indent=1))
     shutil.rmtree(root)
 

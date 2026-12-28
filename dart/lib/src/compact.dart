@@ -63,7 +63,7 @@ class _Writer {
 
   void sync() {
     flush();
-    _f.flushSync();
+    flushFile(_f);
   }
 
   void close() => _f.closeSync();

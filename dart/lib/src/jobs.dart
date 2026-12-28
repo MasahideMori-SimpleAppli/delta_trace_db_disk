@@ -92,7 +92,7 @@ void _copy(String from, String name, String to, [int? size]) {
         b.writeFromSync(data);
         at += data.length;
       }
-      b.flushSync();
+      flushFile(b);
     } finally {
       b.closeSync();
     }
@@ -244,7 +244,7 @@ void exportState(DbState state, String path) {
       text((w) => w.bytes('],"serialNum":${c.serial}}'.codeUnits));
     });
     text((w) => w.bytes("}}".codeUnits));
-    f.flushSync();
+    flushFile(f);
   } finally {
     f.closeSync();
   }

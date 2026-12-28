@@ -30,6 +30,9 @@ POINTS = ["log_write", "log_written", "log_synced", "new_log", "frozen", "log_in
           "random", "random", "worker"]
 
 
+KILL = getattr(signal, "SIGKILL", signal.SIGTERM)  # Windows では、どちらもすぐに終わらせる
+
+
 def undoes(k: int) -> bool:
     """k 回目が、直前の変更の取り消しかどうか。"""
     return k % 6 == 5 and k > 60
@@ -108,7 +111,7 @@ def options(r):
 
 def child(path: str, seed: int, where: str) -> None:
     r = random.Random(seed)
-    die = lambda: os.kill(os.getpid(), signal.SIGKILL)
+    die = lambda: os.kill(os.getpid(), KILL)
     if where == "torn":
         left = [r.randrange(1, 30)]
         write = _engine.write_all
@@ -186,7 +189,8 @@ def main(seed: int, seconds: float) -> None:
             timer.start()
             out, err = p.communicate()
             timer.cancel()
-            assert p.returncode == -signal.SIGKILL, (where, err[-3000:])
+            # Windows の終了コードは、自分で終わらせたときは KILL、外から止めたときは 1
+            assert p.returncode == -KILL or os.name == "nt" and p.returncode in (KILL, 1) and not err, (where, err[-3000:])
             lines = out.split()
             started = max((int(x[1:]) for x in lines if x[0] == "s"), default=at)
             acked = max((int(x[1:]) for x in lines if x[0] == "a"), default=at)

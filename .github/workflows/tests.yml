@@ -1,0 +1,127 @@
+# Windows、macOS、Linux で、Python 版と Dart 版の試験を行う。
+#
+# 非公開のリポジトリでは無料枠の時間を使うので、普段の push では動かさない。
+# Actions の画面で「tests」を選び、「Run workflow」でブランチと OS を選んで動かす。
+# macOS の1分は、Linux の約10分、Windows の約6分として数えられる。
+name: tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: "OS"
+        type: choice
+        options: [all, windows-2025, macos-15, ubuntu-24.04]
+        default: all
+      flutter:
+        description: "The example application on Windows"
+        type: boolean
+        default: false
+  push:
+    branches: [three-os]
+    paths: [".github/workflows/tests.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  packages:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os && inputs.os != 'all' && format('["{0}"]', inputs.os) || '["windows-2025"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14"
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
+        with:
+          sdk: "3.14.5"
+
+      - name: Install
+        run: |
+          python -m pip install --quiet --disable-pip-version-check pytest==9.2.0 ./python
+          python -m pip list --disable-pip-version-check
+
+      - name: The dtdb command, as it is installed
+        run: |
+          export DTDB_PATH="$RUNNER_TEMP/smoke"
+          dtdb save notes '[{"title":"森"}]' --why "試す"
+          dtdb find notes 森 | grep '"hits": *1'
+          dtdb history
+          dtdb stop
+          rm -r "$DTDB_PATH"
+
+      - name: Tests
+        if: success() || failure()
+        run: python check.py python dart long
+
+      - name: Benchmark
+        if: success() || failure()
+        run: python check.py python dart bench
+
+      # 時計の細かさなどが、新しい版と違う
+      - name: Tests on the oldest Python
+        if: (success() || failure()) && runner.os != 'macOS'
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - if: (success() || failure()) && runner.os != 'macOS'
+        run: |
+          python -m pip install --quiet --disable-pip-version-check pytest==9.2.0 ./python
+          python check.py python
+
+  flutter:
+    if: inputs.flutter
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      FLUTTER_VERSION: "3.50.4"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Windows version
+        run: |
+          Get-ComputerInfo | Select-Object OsName, OsVersion, OsBuildNumber, CsNumberOfLogicalProcessors | Format-List
+          Get-Volume | Format-Table DriveLetter, FileSystem, Size
+
+      - name: Install Flutter
+        run: |
+          git clone --quiet --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git "$env:RUNNER_TEMP\flutter"
+          "$env:RUNNER_TEMP\flutter\bin" >> $env:GITHUB_PATH
+          & "$env:RUNNER_TEMP\flutter\bin\flutter.bat" config --no-analytics --enable-windows-desktop
+          & "$env:RUNNER_TEMP\flutter\bin\flutter.bat" --version
+
+      - name: Tests of the example application, and the longest frame
+        if: success() || failure()
+        working-directory: flutter_example
+        run: |
+          flutter pub get
+          flutter test integration_test/app_test.dart -d windows
+
+      - name: Hot restart of an application that keeps the database open
+        if: success() || failure()
+        working-directory: flutter_example
+        run: dart integration_test/hot_restart.dart windows
+
+      - name: Release build of the example application
+        if: success() || failure()
+        working-directory: flutter_example
+        run: flutter build windows --release

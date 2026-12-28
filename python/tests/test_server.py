@@ -3,8 +3,11 @@
 import json
 import os
 import signal
+import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -12,7 +15,7 @@ import pytest
 
 from delta_trace_db import EnumQueryType, Permission
 
-from delta_trace_db_disk import DeltaTraceDiskDatabase, LocalServer
+from delta_trace_db_disk import DeltaTraceDiskDatabase, LocalServer, _files, _server
 from delta_trace_db_disk._server import Client, runtime_dir, socket_path
 
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
@@ -20,18 +23,46 @@ SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 
 
 @pytest.fixture
 def path(tmp_path, monkeypatch):
-    os.chmod(tmp_path, 0o700)
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run")) if len(str(tmp_path)) < 60 else None
-    (tmp_path / "run").mkdir(mode=0o700)
+    # Unix ソケットのパスは、100文字ほどまでしか使えない
+    run = tempfile.mkdtemp(dir=None if os.name == "nt" else "/tmp")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", run)
+    for k in ("PYTHONUTF8", "PYTHONIOENCODING"):  # 利用者の環境と同じ文字コードで動かす
+        monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join([SRC, *sys.path]))
     p = str(tmp_path / "db")
     yield p
     dtdb(p, "stop")
+    shutil.rmtree(run, ignore_errors=True)
+
+
+@pytest.fixture(params=["default", "tcp"])
+def way(request, monkeypatch):
+    """この OS での通信の方法と、Windows で使う TCP の両方で試す。"""
+    if request.param == "tcp":
+        if _server.TCP:
+            pytest.skip("TCP is the default here.")
+        monkeypatch.setattr(_server, "TCP", True)
+
+
+def kill_server(path):
+    """サーバーを、終わりの処理をさせずに止める。"""
+    if os.name == "nt":
+        command = "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True, text=True, errors="replace")
+    else:
+        out = subprocess.run(["ps", "-A", "-ww", "-o", "pid,args"], capture_output=True, text=True)
+    pids = [int(x.split()[0]) for x in out.stdout.splitlines() if path in x and " serve " in x]
+    assert pids
+    for i in pids:
+        try:
+            os.kill(i, getattr(signal, "SIGKILL", signal.SIGTERM))
+        except OSError:  # Windows の venv では、親を止めると子も止まっている
+            pass
 
 
 def dtdb(path, *args, input=None, actor="ann", level="write"):
     p = subprocess.run([sys.executable, "-m", "delta_trace_db_disk", "--db", path, "--as", actor, "--level", level, *args],
-                       capture_output=True, text=True, input=input, timeout=60)
+                       capture_output=True, encoding="utf-8", input=input, timeout=60)
     return (json.loads(p.stdout) if p.stdout.startswith("{") else p.stdout) if p.returncode == 0 else p.stderr.strip()
 
 
@@ -191,7 +222,8 @@ def test_commands_start_and_share_one_server(path):
     dtdb(path, "patch", "notes", "-w", "id=1", "--append", "l=x", "--append", 'l=["y",[1]]', "--append", "m=2", "--why", "x")
     assert dtdb(path, "find", "notes", "-w", "id=1")["items"][0] == {"id": 1, "title": "stdin", "l": ["x", "y", [1]], "m": [2]}
     assert "given twice" in dtdb(path, "patch", "notes", "-w", "id=1", "--set", "a=1", "--set", "a=2", "--why", "x")
-    assert os.stat(socket_path(path)).st_mode & 0o077 == 0 and os.stat(runtime_dir()).st_mode & 0o077 == 0
+    if os.name != "nt":
+        assert os.stat(socket_path(path)).st_mode & 0o077 == 0 and os.stat(runtime_dir()).st_mode & 0o077 == 0
     with pytest.raises(Exception, match="already open"):
         DeltaTraceDiskDatabase(path)
     assert dtdb(path, "stop") == ""
@@ -224,7 +256,7 @@ def rpc(p, i, method, **params):
 @pytest.mark.parametrize("modern", [False, True])
 def test_mcp_without_an_sdk(path, modern):
     p = subprocess.Popen([sys.executable, "-m", "delta_trace_db_disk", "--db", path, "mcp"], stdin=subprocess.PIPE,
-                         stdout=subprocess.PIPE, text=True)
+                         stdout=subprocess.PIPE, encoding="utf-8")
     try:
         more = {}
         if modern:
@@ -247,9 +279,7 @@ def test_mcp_without_an_sdk(path, modern):
         assert rpc(p, 6, "nope", **more)["error"]["code"] == -32601
         assert dtdb(path, "history")["changes"][0]["who"] == "app"  # 名前の指定が無ければ、アプリの名前
         # サーバーが落ちても、次の呼び出しで起動し直してつながる
-        for line in subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True).stdout.splitlines():
-            if path in line and "serve" in line:
-                os.kill(int(line.split()[0]), signal.SIGKILL)
+        kill_server(path)
         time.sleep(.2)
         r = rpc(p, 7, "tools/call", name="find", arguments={"collection": "n"}, **more)
         assert json.loads(r["result"]["content"][0]["text"])["items"] == [{"id": 0, "t": "森"}]
@@ -272,3 +302,98 @@ def test_a_server_inside_an_application(path):
             assert "Stop that application" in dtdb(path, "stop")
         assert not os.path.exists(socket_path(path))
         assert db.execute_query_object({"className": "HistoryQuery"}).is_success
+
+
+def test_requests_that_arrived_before_the_stop_are_answered(path, way):
+    with DeltaTraceDiskDatabase(path) as db:
+        server = LocalServer(db)
+        server.start()
+        c = Client(path, {"actor": "ann"}, start=False)
+        c.connect()
+        call = {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "save", "arguments": {
+            "collection": "a", "items": [{"t": "x" * 100_000}], "why": "x"}}}
+        c._s.sendall(b"".join(json.dumps({**call, "id": i}).encode() + b"\n" for i in range(20)))
+        time.sleep(.1)
+        t = time.monotonic()
+        server.stop()
+        assert time.monotonic() - t < 5 and server.connections == 0
+        assert [json.loads(c._f.readline())["id"] for _ in range(20)] == list(range(20))
+        assert not c._f.readline() and c._lost()
+        c.close()
+        assert db.commit_id == 20 and not os.path.exists(socket_path(path))
+        with pytest.raises((OSError, ConnectionError)):
+            Client(path, {}, start=False).connect()
+        with server:  # もう一度始められる
+            c.connect()
+            assert c.call("overview", {})[1] is False
+            c.close()
+
+
+def test_a_lost_connection_is_made_again(path, way):
+    with DeltaTraceDiskDatabase(path) as db:
+        c = Client(path, {"actor": "ann"}, start=False)
+        for i in range(3):
+            with LocalServer(db):
+                for _ in range(2):
+                    assert c.call("save", {"collection": "a", "items": [{}], "why": "x"})[1] is False
+            time.sleep(.05)
+        assert db.commit_id == 6
+        c.close()
+
+
+def test_only_programs_with_the_key_can_use_the_port(path, monkeypatch):
+    monkeypatch.setattr(_server, "TCP", True)
+    with DeltaTraceDiskDatabase(path) as db, LocalServer(db) as server:
+        with open(socket_path(path), encoding="utf-8") as f:
+            a = json.load(f)
+        request = b'{"hello":{"level":"all"}}\n{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n'
+        for first in (request, b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" + b" " * 64, bytes(64) + request):
+            with socket.create_connection(("127.0.0.1", a["port"])) as s:
+                s.settimeout(20)
+                s.sendall(first)
+                got = b""
+                try:
+                    s.shutdown(socket.SHUT_WR)
+                    while b := s.recv(1000):
+                        got += b
+                except OSError:  # 先に切られた
+                    pass
+                assert len(got) in (0, 64) and b"jsonrpc" not in got and bytes.fromhex(a["key"]) not in got
+        # 鍵の違う相手には、何も送らない
+        with open(socket_path(path), "w", encoding="utf-8") as f:
+            json.dump({**a, "key": "00" * 32}, f)
+        with pytest.raises(ConnectionError):
+            Client(path, {}, start=False).connect()
+        end = time.monotonic() + 5
+        while server.connections and time.monotonic() < end:
+            time.sleep(.01)
+        assert server.connections == 0 and db.commit_id == 0
+
+
+def test_a_different_spelling_of_the_path_is_the_same_database(path, tmp_path, monkeypatch):
+    os.makedirs(path)
+    same = [os.path.join(path, "..", "db")]
+    if sys.platform in ("win32", "darwin"):
+        same.append(os.path.join(os.path.dirname(path), "DB"))
+    if sys.platform == "win32":
+        same.append(path.replace("\\", "/"))
+    else:
+        os.symlink(path, tmp_path / "link")
+        same.append(str(tmp_path / "link"))
+    assert {socket_path(p) for p in same} == {socket_path(path)}
+    assert socket_path(str(tmp_path / "new")) != socket_path(path)
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    home = tmp_path / "home"
+    home.mkdir()
+    for k in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(k, str(home))
+    if sys.platform in ("win32", "darwin"):
+        assert runtime_dir() == str(home / ".delta_trace_db_disk") and os.path.isdir(runtime_dir())
+
+
+def test_text_from_other_programs(path):
+    """UTF-8 の文字が、パイプを通しても変わらない。先頭に BOM があっても読める。"""
+    assert dtdb(path, "save", "a", "-", "--why", "絵文字😀", input='\ufeff{"t": "森😀"}')["ids"] == [0]
+    assert dtdb(path, "find", "a")["items"][0]["t"] == "森😀"
+    assert dtdb(path, "history")["changes"][0]["why"] == "絵文字😀"
+    assert dtdb(path, "find", "a", "森")["hits"] == 1

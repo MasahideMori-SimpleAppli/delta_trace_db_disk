@@ -7,7 +7,6 @@
 import json
 import os
 import random
-import resource
 import subprocess
 import sys
 import tempfile
@@ -15,6 +14,8 @@ import time
 from datetime import datetime, timezone
 
 from delta_trace_db import *
+
+from memory import max_memory_mb
 
 from delta_trace_db_disk import *
 
@@ -83,7 +84,7 @@ def main(items, commits):
             db.compact()
             out["undo the last commit after compaction"], x = ms(lambda: db.undo(UndoQuery(db.commit_id)))
             assert x.is_success, x.error_message
-            out["max memory, MB"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
+            out["max memory, MB"] = max_memory_mb()
             out["all files, MB"] = round(db.stats()["total_bytes"] / 1e6, 1)
     print(items, "items,", commits, "commits", json.dumps(out, ensure_ascii=False, indent=1))
 

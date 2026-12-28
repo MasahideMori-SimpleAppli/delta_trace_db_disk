@@ -1,0 +1,90 @@
+# coding: utf-8
+"""
+Runs the tests of both packages. It works on Windows, macOS and Linux.
+
+    python check.py [python] [dart] [long] [bench]
+
+Without arguments, it runs python, dart and long.
+
+- python: the tests of the Python package. delta-trace-db and pytest must be installed.
+- dart: the tests of the Dart package. The dart command must be on PATH.
+- long: longer tests with killed processes, power losses and random queries, for the packages that are tested,
+  and the tests that use the same database from both packages.
+- bench: the benchmarks.
+"""
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+PYTHON, DART = os.path.join(ROOT, "python"), os.path.join(ROOT, "dart")
+ENV = dict(os.environ, PYTHONPATH=os.path.join(PYTHON, "src"), PYTHONUTF8="1")
+results = []
+
+
+def run(name, command, cwd, show=False):
+    t = time.monotonic()
+    p = subprocess.run(command, cwd=cwd, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
+                       errors="replace")
+    seconds = time.monotonic() - t
+    results.append((name, p.returncode, seconds))
+    text = p.stdout if p.returncode or show else "\n".join(p.stdout.strip().splitlines()[-3:])
+    print(f"--- {name}: {'OK' if p.returncode == 0 else 'FAILED'} ({seconds:.0f} s)\n{text}\n", flush=True)
+
+
+def together(jobs):
+    ts = [threading.Thread(target=run, args=j) for j in jobs]
+    [t.start() for t in ts], [t.join() for t in ts]
+
+
+def main(parts):
+    if not parts - {"long", "bench"}:
+        parts |= {"python", "dart", *([] if parts else ["long"])}
+    py, dart = "python" in parts, shutil.which("dart") if "dart" in parts else None
+    if "dart" in parts and dart is None:
+        sys.exit("The dart command was not found.")
+    print(platform.platform(), platform.machine(), "Python", platform.python_version(), flush=True)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        pytest = [sys.executable, "-m", "pytest", "-q", "--durations=5", "-rs"]
+        exe = lambda name: os.path.join(tmp, name + ".exe")
+        if dart:
+            run("dart pub get", [dart, "pub", "get"], DART)
+        if py:
+            run("python tests", pytest, PYTHON)
+        if dart:
+            run("dart tests", [dart, "test", "-r", "failures-only"], DART)
+            for name, path in (("kill", "test/kill_processes.dart"), ("random", "test/random_queries.dart"),
+                               ("driver", "test/cross/driver.dart"), ("bench", "benchmark/benchmark.dart")):
+                run(f"dart compile {name}", [dart, "compile", "exe", path, "-o", exe(name)], DART)
+        if "long" in parts:
+            seed = str(int(time.time()))
+            script = lambda name, *a: [sys.executable, os.path.join("tests", name), seed, *a]
+            cross = lambda name, *a: [sys.executable, os.path.join("test", "cross", name), *a]
+            if py:
+                together([("python kill", script("kill_processes.py", "50"), PYTHON),
+                          ("python power loss", script("power_loss.py", "50"), PYTHON),
+                          ("python random", script("random_queries.py", "50"), PYTHON),
+                          ("python random extra", script("random_extra.py", "50"), PYTHON)])
+            if dart:
+                together([("dart kill", [exe("kill"), seed, "50"], DART), ("dart random", [exe("random"), seed, "50"], DART)])
+            if py and dart:
+                run("cross lock", cross("lock.py", exe("driver")), DART)
+                together([(f"cross {k}", cross("cross.py", k, "alternate", exe("driver"), seed, "40"), DART)
+                          for k in ("queries", "extra")])
+        if "bench" in parts:
+            for kind in ("memory", "disk"):
+                if py:
+                    run(f"python bench {kind}", [sys.executable, os.path.join("bench", "bench.py"), "100000", kind], PYTHON, True)
+                if dart:
+                    run(f"dart bench {kind}", [exe("bench"), "100000", kind], DART, True)
+    print("\n".join(f"{'OK    ' if code == 0 else 'FAILED'} {name} ({s:.0f} s)" for name, code, s in results))
+    return int(any(code for _, code, _ in results))
+
+
+if __name__ == "__main__":
+    sys.exit(main(set(sys.argv[1:])))

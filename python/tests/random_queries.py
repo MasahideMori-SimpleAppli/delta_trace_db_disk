@@ -360,6 +360,10 @@ def one_sequence(seed: int, root: str, count: collections.Counter, steps: int = 
     for i in {first, d.commit_id, r.randrange(first, d.commit_id + 1), r.randrange(first, d.commit_id + 1)}:
         dest = os.path.join(root, f"r{i}")
         by_time = r.random() < .5 and i > first
+        if by_time:  # 時計が粗いと、続けて行った確定が同じ時刻になる。そのときは最後のもの
+            i = max(h.commit_id for h in history if h.time == history[i - first - 1].time)
+            dest = os.path.join(root, f"r{i}")
+            shutil.rmtree(dest, ignore_errors=True)
         got = d.restore_to(dest, **({"time": history[i - first - 1].time} if by_time else {"commit_id": i}))
         check(got == i, "restored commit", got, i)
         with DeltaTraceDiskDatabase(dest, **options) as e:

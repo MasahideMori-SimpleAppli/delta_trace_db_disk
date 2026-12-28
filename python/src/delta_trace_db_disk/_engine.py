@@ -20,8 +20,8 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tupl
 
 from delta_trace_db_disk import _format as fmt
 from delta_trace_db_disk._compact import compact, live_bytes, log_name
-from delta_trace_db_disk._files import DirectoryLock, ReadFile, give_way, point, replace_file, sync_dir, sync_fd, write_all, \
-    write_file
+from delta_trace_db_disk._files import WINDOWS, DirectoryLock, ReadFile, give_way, long_path, open_to_write, point, read_file, \
+    remove, replace_file, sync_dir, sync_fd, write_all, write_file
 from delta_trace_db_disk._format import IndexRun
 from delta_trace_db_disk._logindex import LogIndex, index_name
 from delta_trace_db_disk._signs import Signs
@@ -50,6 +50,7 @@ def now() -> str:
 class Engine:
     def __init__(self, path: str, create: bool, sync: bool, compact_bytes: int, compaction: str, cache_blocks: int):
         self.path = os.path.abspath(path)
+        self._dir = long_path(self.path)  # ファイルの操作に使う形
         self.sync = sync
         self.compact_bytes = compact_bytes
         self.compaction = compaction
@@ -73,10 +74,10 @@ class Engine:
         self.pauses: deque = deque(maxlen=1000)  # 整理のために書き込みを止めた時間（秒）
         self.last_compaction: Dict[str, Any] = {}
         if create:
-            os.makedirs(self.path, exist_ok=True)
-        elif not os.path.isdir(self.path):
+            os.makedirs(self._dir, exist_ok=True)
+        elif not os.path.isdir(self._dir):
             raise FileNotFoundError(f"The database does not exist: {self.path}")
-        self._dirlock = DirectoryLock(self.path)
+        self._dirlock = DirectoryLock(self._dir)
         try:
             self._open(create)
         except BaseException:
@@ -85,11 +86,11 @@ class Engine:
         self.request_compaction()
 
     def _p(self, name: str) -> str:
-        return os.path.join(self.path, name)
+        return os.path.join(self._dir, name)
 
     # ------------------------------------------------------------ 開く、閉じる
     def _open(self, create: bool) -> None:
-        names = os.listdir(self.path)
+        names = os.listdir(self._dir)
         if "MANIFEST" not in names:
             if any(n.startswith("data-") for n in names) or any(
                     n.startswith("log-") and os.path.getsize(self._p(n)) > len(fmt.LOG_HEADER) for n in names):
@@ -104,8 +105,7 @@ class Engine:
             write_file(self._p(savepoint_name(0)), fmt.encode_manifest(m))
             write_file(self._p("MANIFEST.0.tmp"), fmt.encode_manifest(m))
             replace_file(self._p("MANIFEST.0.tmp"), self._p("MANIFEST"))
-        with open(self._p("MANIFEST"), "rb") as f:
-            self.manifest = m = fmt.decode_manifest(f.read())
+        self.manifest = m = fmt.decode_manifest(read_file(self._p("MANIFEST")))
         self.state = State()
         self.state.load(m, self._files(m))
         n = m["log"]
@@ -132,7 +132,7 @@ class Engine:
             n += 1
         self._rows = sum(len(x.rows) for c in self.state.cols.values() for x in c.layers)  # 整理していない要素の数
         self._log = n
-        self._fd = os.open(path, os.O_RDWR)
+        self._fd = open_to_write(path)
         self._size = good
         self._read = f
         if good < size:
@@ -144,8 +144,8 @@ class Engine:
             logger.warning("Dropped %d bytes of an unfinished commit at the end of %s.", size - good, path)
             os.ftruncate(self._fd, good)
         # 前回のプロセスが書き切りを待たずに落ちていても、ここから先は確実に残るようにする
-        os.fsync(self._fd)
-        sync_dir(self.path)
+        sync_fd(self._fd, whole=True)
+        sync_dir(self._dir)
         self._durable, self._synced_at = good, time.monotonic()
         self._collect()
 
@@ -169,7 +169,7 @@ class Engine:
 
     def _new_log(self, n: int) -> None:
         write_file(self._p(log_name(n)), fmt.LOG_HEADER)
-        sync_dir(self.path)
+        sync_dir(self._dir)
 
     def close(self) -> None:
         with self._wlock:
@@ -185,6 +185,9 @@ class Engine:
             if not self.sync and self._broken is None:
                 sync_fd(self._fd)
             os.close(self._fd)
+            # ファイルを手放す。Windows では、開いたままだとフォルダを移動できない
+            self.state.cols, self._read, self._open_files = {}, None, {}
+            self._blocks, self._indexes = Cache(1), Cache(1)
             self._dirlock.release()
 
     def check_open(self) -> None:
@@ -255,7 +258,7 @@ class Engine:
             self._size = start
             try:
                 os.ftruncate(self._fd, start)
-                os.fsync(self._fd)
+                sync_fd(self._fd, whole=True)
                 self._durable = start
             except OSError as e:
                 self._broken = f"Writing to the log failed: {e}"
@@ -378,15 +381,14 @@ class Engine:
             point("frozen")
             token = uuid.uuid4().hex[:12]
             try:
-                info = self._run_worker({"path": self.path, "last_log": last, "token": token, "full": full})
+                info = self._run_worker({"path": self._dir, "last_log": last, "token": token, "full": full})
             except BaseException:
-                for n in os.listdir(self.path):  # 途中まで書いたファイルを残さない
+                for n in os.listdir(self._dir):  # 途中まで書いたファイルを残さない
                     if token in n:
-                        os.remove(self._p(n))
+                        remove(self._p(n))
                 raise
             tmp = self._p(info["manifest"])
-            with open(tmp, "rb") as f:
-                m = fmt.decode_manifest(f.read())
+            m = fmt.decode_manifest(read_file(tmp))
             with self._admin:
                 self.check_open()
                 bases = self._load_bases(m)
@@ -420,7 +422,7 @@ class Engine:
                 sync_fd(self._fd)
             self._new_log(n)
             point("new_log")
-            fd = os.open(self._p(log_name(n)), os.O_RDWR)
+            fd = open_to_write(self._p(log_name(n)))
             os.close(self._fd)
             self._frozen_bytes += self._size
             self._fd, self._log, self._size = fd, n, len(fmt.LOG_HEADER)
@@ -441,10 +443,17 @@ class Engine:
         return self._log - 1, marks
 
     def _run_worker(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        if self.compaction != "thread" and sys.executable:
+        # 1つの実行ファイルにまとめたアプリでは、sys.executable はアプリ自身なので使えない
+        if self.compaction != "thread" and sys.executable and not getattr(sys, "frozen", False):
+            exe, flags = sys.executable, 0
+            if WINDOWS:
+                # venv の python.exe は、本物を起動するだけの別のプログラムなので、本物を直接起動する
+                exe = getattr(sys, "_base_executable", None) or exe
+                flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
             try:
-                proc = subprocess.Popen([sys.executable, "-I", "-c", _WORKER], stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                proc = subprocess.Popen([exe, "-I", "-c", _WORKER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                        creationflags=flags)
             except OSError as e:
                 logger.warning("A separate process could not start, so a thread is used: %r", e)
             else:
@@ -459,7 +468,7 @@ class Engine:
                     err = proc.stderr.read()
                     if proc.wait() == 0 and out:
                         return json.loads(out)
-                except BrokenPipeError:
+                except OSError:  # 途中で止められた
                     err = "broken pipe"
                 finally:
                     with self._idle:
@@ -471,8 +480,8 @@ class Engine:
                         except OSError:
                             pass
                     proc.wait()
-                if proc.returncode < 0:  # 閉じるとき、またはメモリ不足などで止められた
-                    raise DiskDatabaseError(f"The compaction process was stopped by signal {-proc.returncode}.")
+                if proc.returncode < 0 or self.closed:  # 閉じるとき、またはメモリ不足などで止められた
+                    raise DiskDatabaseError(f"The compaction process was stopped ({proc.returncode}).")
                 # sys.executable が Python ではない環境など。このプロセスの中でやり直す
                 logger.warning("The compaction process ended with %d, so a thread is used: %s",
                                proc.returncode, err[-2000:])
@@ -505,28 +514,28 @@ class Engine:
     def savepoints(self) -> Dict[int, Dict[str, Any]]:
         out = {}
         with self._admin:
-            for n in os.listdir(self.path):
+            for n in os.listdir(self._dir):
                 if n.startswith("savepoint-") and n.endswith(".dts"):
-                    with open(self._p(n), "rb") as f:
-                        m = fmt.decode_manifest(f.read())
+                    m = fmt.decode_manifest(read_file(self._p(n)))
                     out[m["commit"]] = m
         return dict(sorted(out.items()))
 
-    def _collect(self) -> None:
+    def _collect(self, limit: float = 0.05) -> List[str]:
+        """使わないファイルを消し、消せなかったものを返す（Windows で、他のプログラムが開いているとき）。次の機会に消す。"""
+        left: List[str] = []
         if self._broken is not None:
-            return
+            return left
         sps = list(self.savepoints().values()) + [self.manifest]
         keep = {n for m in sps for n in m["files"].values()}
         first = min(m["log"] for m in sps)
-        for n in os.listdir(self.path):
+        for n in os.listdir(self._dir):
             old_log = n.startswith("log-") and _NAMES.match(n) and int(n[4:12]) < first
             if n.startswith("data-") and n.replace(".dtt", ".dtc") not in keep or old_log or _TEMP.match(n):
-                try:
-                    os.remove(self._p(n))
-                except FileNotFoundError:
-                    pass
+                if not remove(self._p(n), limit):
+                    left.append(n)
                 self._signs.forget(self._p(n))
         point("collected")
+        return left
 
     def create_savepoint(self) -> int:
         with self._clock:
@@ -555,11 +564,17 @@ class Engine:
                 point("purge_pinned")
                 for c in self.savepoints():
                     if c < first:
-                        os.remove(self._p(savepoint_name(c)))
+                        if not remove(self._p(savepoint_name(c)), 2.0):
+                            raise DiskDatabaseError(f"The history was not purged, because {savepoint_name(c)} is used by "
+                                                    "another program.")
                         point("purge_mid")
-                sync_dir(self.path)
-                self._collect()
-                sync_dir(self.path)
+                sync_dir(self._dir)
+                left = self._collect(5.0)
+                sync_dir(self._dir)
+                if left:
+                    raise DiskDatabaseError("The history was purged, but these files are used by another program and still "
+                                            f"remain: {', '.join(left)}. They will be deleted by the next compaction, or "
+                                            "when the database is opened again.")
                 return first
 
     # ------------------------------------------------------------ 履歴
@@ -651,7 +666,7 @@ class Engine:
         別のフォルダに、開ける状態の複製を作る。書き込みは止めない。
         commit か time_ を指定すると、その時点の内容になる。
         """
-        dest = os.path.abspath(dest)
+        dest = long_path(os.path.abspath(dest))
         if os.path.exists(dest) and os.listdir(dest):
             raise FileExistsError(f"The directory is not empty: {dest}")
         with self._admin:  # コピーの間、ファイルの切り替えと削除を待たせる
@@ -692,7 +707,7 @@ class Engine:
                     b.write(data)
                     size -= len(data)
             b.flush()
-            os.fsync(b.fileno())
+            sync_fd(b.fileno(), whole=True)
 
     def _find(self, commit, time_, sps, last: int, size: int, latest: int) -> Tuple[int, int, int]:
         """指定された時点の (確定の番号, ログの番号, その確定が終わる位置) を探す。"""
@@ -750,10 +765,10 @@ class Engine:
     def stats(self) -> Dict[str, Any]:
         with self._admin:
             sizes = {}
-            for n in os.listdir(self.path):
+            for n in os.listdir(self._dir):
                 try:
                     sizes[n] = os.path.getsize(self._p(n))
-                except FileNotFoundError:  # 整理用のプロセスの一時ファイル
+                except (FileNotFoundError, PermissionError):  # 整理用のプロセスの一時ファイルや、消している途中のファイル
                     pass
             m = self.manifest
             live = sum(live_bytes(m).values())

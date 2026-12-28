@@ -16,6 +16,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
+from delta_trace_db_disk._files import WINDOWS
 from delta_trace_db_disk._server import Client, LocalServer, bridge
 from delta_trace_db_disk._tools import LEVELS
 from delta_trace_db_disk.errors import DiskDatabaseError
@@ -48,7 +49,7 @@ def _pairs(items: List[str], lists: bool = False) -> Dict[str, Any]:
 
 def _json(s: str) -> Any:
     if s == "-":
-        s = sys.stdin.read()
+        s = sys.stdin.buffer.read().decode("utf-8-sig")  # Windows の PowerShell は、先頭に BOM を付けることがある
     try:
         return json.loads(s)
     except ValueError as e:
@@ -125,7 +126,7 @@ def _parser() -> argparse.ArgumentParser:
 def _serve(path: str, level: str, idle_exit: int) -> None:
     from delta_trace_db_disk.database import DeltaTraceDiskDatabase
     done = threading.Event()
-    for s in (signal.SIGTERM, signal.SIGINT):
+    for s in (signal.SIGTERM, signal.SIGINT, *([signal.SIGBREAK] if WINDOWS else [])):
         signal.signal(s, lambda *_: done.set())
     with DeltaTraceDiskDatabase(path) as db:
         server = LocalServer(db, level)
@@ -137,6 +138,9 @@ def _serve(path: str, level: str, idle_exit: int) -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    for f in (sys.stdout, sys.stderr):
+        if WINDOWS and not f.isatty():  # ファイルや他のプログラムに渡すときも UTF-8 にする
+            f.reconfigure(encoding="utf-8")
     a = _parser().parse_args(argv)
     try:
         if not a.db:

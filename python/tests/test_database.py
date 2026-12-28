@@ -450,7 +450,8 @@ def test_automatic_compaction(path, compaction):
 
 
 def test_compaction_without_a_python_executable(path, monkeypatch):
-    monkeypatch.setattr(sys, "executable", "/bin/false")
+    for k in ("executable", "_base_executable"):  # Windows では、後のほうを使う
+        monkeypatch.setattr(sys, k, "/bin/false")
     with DeltaTraceDiskDatabase(path) as db:
         add(db, [{"i": i} for i in range(3000)])
         db.compact()  # プロセスを使えなければ、スレッドで行う
@@ -459,10 +460,14 @@ def test_compaction_without_a_python_executable(path, monkeypatch):
 
 def test_compaction_failure_keeps_the_data(path, monkeypatch):
     with DeltaTraceDiskDatabase(path, compact_bytes=1000, sync=False) as db:
+        def stopped(**_):
+            raise MemoryError
+
         monkeypatch.setattr(_engine, "_WORKER", "import os; os.kill(os.getpid(), 9)")
+        monkeypatch.setattr(_engine, "compact", stopped)  # Windows では止められたことが分からず、スレッドでやり直す
         for i in range(50):
             add(db, [{"i": i, "t": "x" * 100}])
-        with pytest.raises(DiskDatabaseError):
+        with pytest.raises((DiskDatabaseError, MemoryError)):
             db.compact()
         while db._e._running:
             time.sleep(.01)
@@ -546,6 +551,7 @@ def test_restore_by_commit_and_time(path, tmp_path):
             add(db, [{"i": i}])
             if i == 2:
                 assert db.create_savepoint() == 3
+            time.sleep(.02)  # Windows の時計は粗いので、続けて行った確定が同じ時刻になることがある
         h = list(db.history())
         assert [x.commit_id for x in h] == [1, 2, 3, 4, 5] and [x.commit_id for x in db.history(2, 3)] == [2, 3]
         for n in range(6):
@@ -590,6 +596,8 @@ def test_purge_removes_old_values_from_the_files(path):
     def remains(word):
         out = []
         for n in os.listdir(path):
+            if n == "LOCK":  # Windows では、ロックされているファイルは読めない
+                continue
             with open(os.path.join(path, n), "rb") as f:
                 if word.encode() in f.read():
                     out.append(n)
@@ -824,7 +832,7 @@ def test_writes_stop_after_an_unknown_failure(path, monkeypatch, error):
 def test_unsynced_writes_are_synced_regularly(path, monkeypatch):
     calls = []
     real = _files.sync_fd
-    monkeypatch.setattr(_engine, "sync_fd", lambda fd: (calls.append(1), real(fd)))
+    monkeypatch.setattr(_engine, "sync_fd", lambda fd, **k: (calls.append(1), real(fd)))
     monkeypatch.setattr(_engine, "UNSYNCED_SECONDS", .05)
     with DeltaTraceDiskDatabase(path, sync=False) as db:
         for i in range(20):

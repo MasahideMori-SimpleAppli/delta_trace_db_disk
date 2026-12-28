@@ -11,6 +11,8 @@ import threading
 import zlib
 from typing import Dict, Optional, Set, Tuple
 
+from delta_trace_db_disk._files import open_to_write, write_all
+
 MAGIC = b"DTDBTXT2"
 _REC = struct.Struct("<QII")  # 塊の位置, 大きさ, CRC
 LIMIT = 256 << 20  # メモリに持つ印の大きさの上限。超えたら、それ以上は作らない
@@ -84,10 +86,10 @@ class Signs:
                     parts += [_REC.pack(off, len(mark), _crc(off, mark)), mark]
                 data = b"".join(parts)
                 try:
-                    fd = os.open(sign_name(path), os.O_RDWR | os.O_CREAT, 0o644)
+                    fd = open_to_write(sign_name(path), create=True)
                     try:
                         os.ftruncate(fd, end)
-                        os.pwrite(fd, data, end)
+                        write_all(fd, data, end)
                     finally:
                         os.close(fd)
                     self._ends[path] = end + len(data)

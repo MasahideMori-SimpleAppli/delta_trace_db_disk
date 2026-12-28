@@ -24,6 +24,11 @@ final _open = _c
 final _fsync = _c.lookupFunction<Int Function(Int), int Function(int)>('fsync');
 final _flock = _c
     .lookupFunction<Int Function(Int, Int), int Function(int, int)>('flock');
+final _fcntl = _c
+    .lookupFunction<
+      Int Function(Int, Int, VarArgs<(Int,)>),
+      int Function(int, int, int)
+    >('fcntl');
 final _close = _c.lookupFunction<Int Function(Int), int Function(int)>('close');
 
 /// isolate が途中で止められても、ロックが残らないようにする（close の引数は int なので、番号をそのまま渡せる）。
@@ -32,7 +37,9 @@ final NativeFinalizer _closer = NativeFinalizer(
 );
 
 const int _rdonly = 0;
-final int _rdwrCreate = Platform.isMacOS || Platform.isIOS
+final bool _apple = Platform.isMacOS || Platform.isIOS;
+const int _fullFsync = 51; // F_FULLFSYNC
+final int _rdwrCreate = _apple
     ? 0x2 |
           0x200 |
           0x1000000 // O_RDWR | O_CREAT | O_CLOEXEC
@@ -56,9 +63,19 @@ int _openPath(String path, int flags) {
 void syncDirectory(String path) {
   final int fd = _openPath(path, _rdonly);
   if (fd < 0) throw FileSystemException("Cannot open the directory", path);
-  final int r = _fsync(fd);
+  final int r = _apple && _fcntl(fd, _fullFsync, 0) != -1 ? 0 : _fsync(fd);
   _close(fd);
   if (r != 0) throw FileSystemException("Cannot sync the directory", path);
+}
+
+/// macOS と iOS の fsync（dart:io の flush が使う）は、装置の中の一時領域までしか保証しない。その先まで書き切る。
+/// 使えない場所（ネットワーク上のフォルダなど）では、fsync までになり、false を返す。
+bool syncDevice(String path) {
+  final int fd = _openPath(path, _rdonly);
+  if (fd < 0) return false;
+  final int r = _fcntl(fd, _fullFsync, 0);
+  _close(fd);
+  return r != -1;
 }
 
 class _Lock implements Finalizable {

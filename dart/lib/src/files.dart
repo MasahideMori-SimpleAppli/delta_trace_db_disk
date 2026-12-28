@@ -61,12 +61,18 @@ void syncDir(String path) {
 /// 電源断を模擬する試験で、[syncDir] を記録するためのもの。
 void Function()? onSyncDir;
 
+/// 中身をディスクへ書き切る。
+void flushFile(RandomAccessFile f) {
+  f.flushSync();
+  if (Platform.isMacOS || Platform.isIOS) native.syncDevice(f.path);
+}
+
 /// 書いて、ディスクへ書き切る。
 void writeFile(String path, Uint8List data) {
   final f = retry(() => File(path).openSync(mode: FileMode.write));
   try {
     f.writeFromSync(data);
-    f.flushSync();
+    flushFile(f);
   } finally {
     f.closeSync();
   }
@@ -141,7 +147,7 @@ class LogFile extends ReadFile {
   }
 
   /// 中身をディスクへ書き切る。
-  void sync() => _f.flushSync();
+  void sync() => flushFile(_f);
 
   void truncate(int size) => _f.truncateSync(size);
 }

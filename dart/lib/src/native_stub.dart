@@ -5,3 +5,9 @@ void syncDirectory(String path) => throw UnsupportedError("syncDirectory");
 Object? lockFile(String path) => throw UnsupportedError("lockFile");
 
 void unlockFile(Object lock) => throw UnsupportedError("unlockFile");
+
+Object? lockFileWindows(String path) =>
+    throw UnsupportedError("lockFileWindows");
+
+void unlockFileWindows(Object lock) =>
+    throw UnsupportedError("unlockFileWindows");

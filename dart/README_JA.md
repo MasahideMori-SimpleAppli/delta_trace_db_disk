@@ -1,0 +1,262 @@
+# delta_trace_db_disk（Dart版）
+
+[delta_trace_db](https://pub.dev/packages/delta_trace_db) と同じクエリを実行できる、ディスク保存型のデータベースです。
+Windows の Flutter Desktop アプリで使うことを想定しています。
+
+- クエリ、結果、権限の確認、集計、CSV、マージは `delta_trace_db` と同じです。
+- 読み書きと検索は全て別の isolate で行います。重い処理の間も、アプリの画面は止まりません。
+- クエリが成功を返した時点で、変更はディスクに保存されています。
+- 履歴が残り、過去のどの時点の内容にも復元できます。1回の変更だけを取り消すこともできます。
+- ファイルは Python版（0.5.0）と同じ形式です。どちらで作ったデータベースも、もう片方でそのまま開いて、続きを書けます。
+- 保存の仕組みは全て自前です。他のデータベースやネイティブのライブラリは使いません。
+
+## 必要なもの
+
+- Dart 3.8.1 以上（Flutter 3.32 以上）
+- `delta_trace_db` 0.10.1 以上、0.11 未満
+
+動作の確認は Windows と Linux で行いました。macOS では試していません。
+Web では使えません。Android と iOS も試していません。
+
+## 組み込み方
+
+pub.dev には公開していないので、フォルダか Git のリポジトリを指定します。
+
+```yaml
+dependencies:
+  delta_trace_db: ^0.10.1
+  delta_trace_db_disk:
+    path: ../delta_trace_db_disk/dart
+  path_provider: ^2.1.0
+```
+
+Git から直接取り込むときは、`path:` の代わりに次のように書きます（非公開なので、そのPCの git で読める必要があります）。
+
+```yaml
+  delta_trace_db_disk:
+    git:
+      url: https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk.git
+      path: dart
+      ref: main
+```
+
+## 使い方
+
+```dart
+import 'package:delta_trace_db/delta_trace_db.dart';
+import 'package:delta_trace_db_disk/delta_trace_db_disk.dart';
+import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final dir = await getApplicationSupportDirectory();
+  final db = await DeltaTraceDiskDatabase.open("${dir.path}/my_db"); // 無ければ作る
+  runApp(MyApp(db: db));
+}
+```
+
+データベースは、起動時に1回だけ開き、アプリ全体で共有してください。画面ごとに開くと、2つ目は開けません。
+
+```dart
+final r = await db.executeQuery<Map<String, dynamic>>(
+  RawQueryBuilder.search(target: "users", queryNode: FieldEquals("age", 30)).build(),
+);
+if (r.isSuccess) print(r.result);
+```
+
+メモリ版との違いは、`await` が付くことだけです。`executeQueryObject` と `executeTransactionQuery` も同じです。
+クエリは、呼び出した順に1つずつ実行されます。
+
+### 画面の更新
+
+```dart
+@override
+void initState() {
+  super.initState();
+  db.addListener("users", _reload); // 変更が保存された後に呼ばれる
+  _reload();
+}
+
+@override
+void dispose() {
+  db.removeListener("users", _reload);
+  super.dispose();
+}
+
+Future<void> _reload() async {
+  final r = await db.executeQuery<Map<String, dynamic>>(query);
+  if (!mounted) return; // 待っている間に、画面が閉じていることがある
+  setState(() => _items = r.result);
+}
+```
+
+動く見本が [flutter_example](../flutter_example) にあります。メモの追加、検索、削除、元に戻す操作と、10万件を追加しても
+画面が止まらないことを試せます。
+
+### Windows での置き場所
+
+`getApplicationSupportDirectory()` の中に、専用のフォルダを作ってください。
+`getApplicationDocumentsDirectory()`（ドキュメント）は、OneDrive で同期されていることが多く、同期するプログラムがファイルを開いたり、
+書いている途中のものを複製したりするので、避けてください。ネットワークドライブも避けてください。
+
+### 終わり方
+
+ウィンドウを閉じてアプリが終わるとき、`close()` を呼ばなくても、成功を返した変更は残ります。
+アプリを動かしたまま開き直すときや、フォルダを消すときは、`await db.close()` を呼んでください。
+
+### 例外
+
+クエリの条件に合わないなどの失敗は、結果の `isSuccess` が偽になります。ファイルの問題は例外になります。
+
+| 例外 | 意味と対応 |
+|---|---|
+| `DatabaseLockedException` | 既に開かれている。アプリの二重起動が多い。`open` は、`lockTimeout`（既定は3秒）まで待ってから、これを投げる |
+| `CorruptedException` | ファイルが壊れている。バックアップから戻す |
+| `UnsupportedFormatException` | 新しい版で作られたファイル |
+| `WriteFailedException` | 保存できなかった（容量不足など）。変更は無かったことになる。以後の書き込みも断られるときは、閉じて開き直す |
+| `FileSystemException` | フォルダに書く権限が無いなど |
+
+最初の4つは `DiskDatabaseException` でまとめて受けられます。
+
+### インメモリ版からの移行
+
+```dart
+await db.importDict(memoryDb.toDict()); // 保存してある JSON を jsonDecode したものでも同じ
+final memoryDb = await db.toMemory();   // 逆方向
+await db.exportFile("backup.json");     // 全体をメモリに載せずに、toDict() と同じ JSON を書き出す
+```
+
+### 索引
+
+よく検索する項目に索引を作ると、`==`、`<`、`<=`、`>`、`>=`、`FieldIn`（`auto_` の比較）が速くなります。結果は変わりません。
+索引は残るので、作るのは1回だけです。
+
+```dart
+if (!((await db.listIndexes())["users"]?.contains("id") ?? false)) {
+  await db.createIndex("users", "id");
+}
+```
+
+### 履歴、取り消し、復元
+
+```dart
+final h = await db.searchHistory(
+  HistoryQuery(target: "tasks", itemNode: FieldEquals("id", 3), withChanges: true, limit: 10),
+); // 誰が、なぜ、何をどう変えたか（新しい順）
+
+final u = await db.undo(UndoQuery(1200)); // 1200番の確定による変更だけを戻す
+if (!u.isSuccess) print(u.errorMessage); // 後で変えられていたら、何も変えずに理由を返す
+
+await db.restoreTo(dest, commitId: 1200); // その時点の内容を、別のフォルダに作る
+await db.restoreTo(dest, time: DateTime.now().subtract(const Duration(days: 1)));
+await db.backup(dest); // 動かしたまま複製できる。そのまま開ける
+```
+
+履歴は、削除するまで残ります。長く使うときは、定期的に古い履歴を削除してください。
+
+```dart
+final sp = await db.createSavepoint(); // 復元の起点
+await db.purgeHistory(keepFrom: sp);   // 起点より前の履歴を削除する
+await db.purgeHistory();               // 全ての履歴を削除し、消した値をファイルからも無くす
+```
+
+クエリに `cause` を付けておくと、変更の理由が履歴に残ります。個人情報を消すときは、クエリで消した後に、引数なしの
+`purgeHistory()` を呼んでください。それまでは、履歴の中に元の値が残っています。
+
+### 一部だけの更新、あれば更新・なければ追加、ゆるい検索
+
+`delta_trace_db` 0.10.1 に無いクエリです。`Query` と同じように実行でき、トランザクションにも入れられます。
+
+```dart
+await db.executeQuery(ExtraQuery.patch(
+  target: "tasks",
+  queryNode: FieldEquals("id", 3),
+  updates: [
+    FieldUpdate(EnumFieldUpdateType.append_, "log", values: ["試験が通った"]),
+    FieldUpdate(EnumFieldUpdateType.increment_, "tries", value: 1),
+    FieldUpdate(EnumFieldUpdateType.set_, "result.speed", value: "0.2 ms"),
+  ],
+));
+await db.executeQuery(ExtraQuery.upsert(
+  target: "files", addData: [{"path": "a.dart", "status": "done"}], matchKeys: ["path"],
+));
+final r = await db.executeQuery(ExtraQuery.searchText(target: "notes", text: "取り消しの設計", limit: 5));
+```
+
+細かい決まりは Python版と同じです。[python/README_JA.md](../python/README_JA.md) を参照してください。
+
+### 状態の確認
+
+```dart
+await db.verify(); // 全てのファイルを検査し、問題の一覧を返す（空なら正常）
+await db.stats();  // ファイルの大きさ、整理の状況、開いたときに捨てた書きかけの大きさ
+```
+
+記録は、パッケージ `logging` の `delta_trace_db_disk` という名前で出ます。
+
+## 設定（`open` の引数）
+
+| 引数 | 既定値 | 内容 |
+|---|---|---|
+| `sync` | `true` | 確定のたびに、ディスクに書き切るまで待つ。`false` にすると速くなるが、OS の停止や電源断で直前の変更が失われることがある（データベースは壊れない） |
+| `compactBytes` | 32 MB | ログがこの大きさになったら、裏で整理する。ログの分の変更はメモリにも載る |
+| `autoCompact` | `true` | `false` なら、`compact()` を呼んだときだけ整理する |
+| `cacheBlocks` | 50,000 | 見出しをメモリに持つ塊（最大1000件）の数 |
+| `lockTimeout` | 3秒 | 既に開かれているときに待つ時間 |
+
+## メモリ版との違い
+
+- 結果は全て `Future` です。コマンドラインのツールなど、止まってもよい所では、同期で使える `DeltaTraceDiskDatabaseSync` もあります。
+- 結果の中身は写しです。書き換えても、データベースは変わりません。
+- `collection()`、`raw`、`findCollection()`、`fromDict()`、`clone()` はありません。中身を直接書き換える手段が無いためです。
+- `addListener()` は、コレクションを作りません。メモリ版では、無ければ空のコレクションができます。
+- 保存できない値（`DateTime` などのオブジェクト、文字列でないキー、対になっていないサロゲート）は、失敗になります。
+
+## Python版との違い
+
+- クエリの結果と、書くファイルの中身の意味は同じです。ただし、言語による違いは、メモリ版どうしと同じだけあります。
+  絵文字を含む文字列の並び順、正規表現の `\w` や `$`、エラーメッセージの細かい書き方です。
+- 使えるのは1つの isolate からです。Python版のように複数のスレッドから呼ぶ代わりに、呼び出しが順番に並びます。
+- `dtdb` コマンドと MCP サーバーはありません。必要なら、アプリを閉じてから、Linux か macOS の Python版で同じフォルダを開いてください。
+- `history()` は、少しずつではなく、まとめて返します。長い履歴では `limit` を指定してください。
+- 名前は Dart の書き方（`executeQuery`）です。
+
+## 速度
+
+`benchmark/benchmark.dart` の結果です（SPEED_NOTE）。単位はミリ秒です。
+
+SPEED_TABLE
+
+## 苦手なこと
+
+- **全件に触れる処理は、件数に比例して時間がかかります。** 索引の無い検索、全件の並べ替え、集計です。その間も画面は動きますが、
+  後に呼んだクエリは順番を待ちます。
+- **一度に渡すデータや、受け取る結果が大きいと、その受け渡しの分だけ画面側の時間を使います。** 数万件を追加するときは、
+  1000件くらいずつに分けてください。検索には `limit` を付けてください。
+- 1回の確定ごとに書き切りを待つので、書き込みの回数はディスクの速さで決まります。まとめられる変更は、1回の `add` か
+  トランザクションにすると速くなります。
+- Windows では、他のプログラムが開いているファイルは消せません。ウイルス対策ソフトなどが使っている間は少し待ってやり直し、
+  それでも消せないものは、次の整理か、次に開いたときに消します。`purgeHistory()` だけは、消せなかったことを例外で知らせます。
+
+## 開発
+
+```sh
+dart pub get
+dart test                                       # delta_trace_db 0.10.1 のテスト（36ファイル）も、この上で実行する
+dart run test/random_queries.dart 1 60          # メモリ版との比較（種、秒数）
+dart run test/power_loss.dart 1 60              # 電源断の模擬
+dart compile exe test/kill_processes.dart -o kill.exe && ./kill.exe 1 60   # 強制終了
+dart compile exe test/cross/driver.dart -o driver.exe
+python test/cross/cross.py extra alternate driver.exe 1 60                 # Python版と同じファイルを交互に使う
+dart compile exe benchmark/benchmark.dart -o bench.exe && ./bench.exe 100000 async
+```
+
+Windows の試験は、GitHub の Actions の「windows」で行います（`.github/workflows/windows.yml`）。
+手元の Windows では、リポジトリの直下の `check_windows.bat` をダブルクリックすると、試験をして `check_result.txt` に結果を書きます。
+
+ファイル形式は [docs/FORMAT.md](../docs/FORMAT.md) にあります。
+
+## ライセンス
+
+Apache License 2.0

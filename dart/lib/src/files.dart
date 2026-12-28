@@ -5,7 +5,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'errors.dart';
-import 'posix.dart' as posix;
+import 'native.dart' as native;
 
 /// テストが異常終了を起こす場所。通常は何もしない。
 void Function(String name)? failPoint;
@@ -55,7 +55,7 @@ bool exists(String path) => File(path).existsSync();
 /// MOVEFILE_WRITE_THROUGH（dart:io が指定する）、作成はファイルの書き切りで確定する。
 void syncDir(String path) {
   onSyncDir?.call();
-  if (!Platform.isWindows) posix.syncDirectory(path);
+  if (!Platform.isWindows) native.syncDirectory(path);
 }
 
 /// 電源断を模擬する試験で、[syncDir] を記録するためのもの。
@@ -157,8 +157,8 @@ class DirectoryLock {
     final Stopwatch w = Stopwatch()..start();
     while (true) {
       final Object? lock = Platform.isWindows
-          ? _windows(name)
-          : posix.lockFile(name);
+          ? native.lockFileWindows(name)
+          : native.lockFile(name);
       if (lock != null) return DirectoryLock._(lock);
       if (w.elapsed >= timeout) {
         throw DatabaseLockedException("The database is already open: $path");
@@ -167,23 +167,7 @@ class DirectoryLock {
     }
   }
 
-  static Object? _windows(String name) {
-    final f = retry(() => File(name).openSync(mode: FileMode.append));
-    try {
-      f.lockSync(FileLock.exclusive);
-      return f;
-    } on FileSystemException {
-      f.closeSync();
-      return null;
-    }
-  }
-
-  void release() {
-    final Object lock = _lock;
-    if (lock is RandomAccessFile) {
-      lock.closeSync();
-    } else {
-      posix.unlockFile(lock);
-    }
-  }
+  void release() => Platform.isWindows
+      ? native.unlockFileWindows(_lock)
+      : native.unlockFile(_lock);
 }

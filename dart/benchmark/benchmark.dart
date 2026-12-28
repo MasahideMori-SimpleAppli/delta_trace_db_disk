@@ -4,6 +4,7 @@
 ///     bench.exe <件数> [disk|async|memory]
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -81,6 +82,21 @@ Future<void> main(List<String> args) async {
   }
 
   final spent = Stopwatch();
+  // 呼び出し側の isolate（アプリでは画面）が、続けて止まった一番長い時間
+  double longest = 0;
+  final gap = Stopwatch()..start();
+  final timer = Timer.periodic(const Duration(milliseconds: 1), (_) {
+    longest = max(longest, gap.elapsedMicroseconds / 1000);
+    gap.reset();
+  });
+  Future<void> pause(String name, Future<void> Function() f) async {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    longest = 0;
+    await f();
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    out[name] = longest;
+  }
+
   for (int i = 0; i < n; i += 10000) {
     final part = [for (int k = i; k < min(n, i + 10000); k++) item(r, k)];
     spent.start();
@@ -131,6 +147,37 @@ Future<void> main(List<String> args) async {
 
   disk?.compact();
   await async?.compact();
+  if (async != null) {
+    // 1000件ずつの追加。データを作る時間は含めない
+    final parts = [
+      for (int i = 0; i < 20; i++) [for (int k = 0; k < 1000; k++) item(r, k)],
+    ];
+    await pause("longest pause of the caller: adding 1000 items, ms", () async {
+      for (final p in parts) {
+        await run(RawQueryBuilder.add(target: "c3", rawAddData: p));
+      }
+    });
+    await pause(
+      "longest pause of the caller: searches, compaction, ms",
+      () async {
+        await Future.wait([
+          for (int i = 0; i < 10; i++)
+            run(
+              RawQueryBuilder.search(
+                target: "c",
+                queryNode: FieldEquals("age", i),
+                sortObj: SingleSort(field: "score"),
+                limit: 100,
+              ),
+            ),
+          async.compact(full: true),
+        ]);
+      },
+    );
+    await run(RawQueryBuilder.removeCollection(target: "c3"));
+    await async.compact();
+  }
+  timer.cancel();
   await queries("");
   await ms(
     "search ~1%, sort, limit 50",

@@ -1,3 +1,6 @@
+/// Linux と macOS での、フォルダの書き切りとロック。
+library;
+
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';

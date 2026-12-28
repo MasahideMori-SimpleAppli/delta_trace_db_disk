@@ -52,6 +52,7 @@ jobs:
           dart test
 
       - name: Longer crash tests
+        if: success() || failure()
         working-directory: dart
         run: |
           dart compile exe test/kill_processes.dart -o kill.exe
@@ -65,6 +66,11 @@ jobs:
         run: |
           flutter pub get
           flutter test integration_test -d windows
+
+      - name: Hot restart of an application that keeps the database open
+        if: success() || failure()
+        working-directory: flutter_example
+        run: dart integration_test/hot_restart.dart windows
 
       - name: Release build of the example application
         if: success() || failure()

@@ -249,6 +249,7 @@ class Worker {
   bool _busy = false;
   Future<void> _maintenance = Future.value(); // 整理と履歴の削除は、1つずつ行う
   Future<void>? _compaction; // 実行中の整理
+  bool _planned = false; // 自動の整理が、順番を待っているか、実行中か
   void Function()? _stopCompaction;
   int _jobs = 0;
   Completer<void>? _idle;
@@ -307,15 +308,20 @@ class Worker {
 
   // ------------------------------------------------------------ 整理
   void _compactLater() {
-    if (!_autoCompact || _compaction != null || !e.needsCompaction) return;
-    compact().catchError((Object error, StackTrace stack) {
-      if (_closing) return;
-      logger.warning(
-        "Compaction failed. The data is safe in the log.",
-        error,
-        stack,
-      );
-    });
+    if (!_autoCompact || _planned || !e.needsCompaction) return;
+    _planned = true;
+    _exclusive(() async {
+          if (e.needsCompaction) await _compact();
+        })
+        .catchError((Object error, StackTrace stack) {
+          if (_closing) return;
+          logger.warning(
+            "Compaction failed. The data is safe in the log.",
+            error,
+            stack,
+          );
+        })
+        .whenComplete(() => _planned = false);
   }
 
   /// 前の整理や削除が終わってから行う。

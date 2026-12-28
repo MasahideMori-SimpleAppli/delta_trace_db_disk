@@ -182,13 +182,6 @@ class _Open implements RandomAccessFile {
   void closeSync() => f.closeSync();
 
   @override
-  void lockSync([
-    FileLock mode = FileLock.exclusive,
-    int start = 0,
-    int end = -1,
-  ]) => f.lockSync(mode, start, end);
-
-  @override
   void writeFromSync(List<int> buffer, [int start = 0, int? end]) {
     if (r.dead) return;
     final data = Uint8List.fromList(buffer.sublist(start, end));

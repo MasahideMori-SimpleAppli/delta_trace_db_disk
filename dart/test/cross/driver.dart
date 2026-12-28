@@ -8,6 +8,7 @@ import 'dart:math';
 import 'package:delta_trace_db/delta_trace_db.dart';
 import 'package:delta_trace_db/src/db/util_non_finite.dart';
 import 'package:delta_trace_db_disk/delta_trace_db_disk.dart';
+import 'package:delta_trace_db_disk/src/sizes.dart' as sizes;
 import 'package:logging/logging.dart';
 
 import '../random_queries.dart' show smallSizes;
@@ -23,7 +24,10 @@ void main() {
     final a = jsonDecode(line) as Map<String, dynamic>;
     dynamic run() {
       if (a["op"] == "open") {
-        if (a["seed"] != null) smallSizes(Random(a["seed"]));
+        if (a["seed"] != null) {
+          smallSizes(Random(a["seed"]));
+          sizes.keyPrefix = 64; // 形式で決まっている大きさ。開くたびに変えてはいけない
+        }
         open[++last] = DeltaTraceDiskDatabaseSync(
           a["path"],
           sync: a["sync"],

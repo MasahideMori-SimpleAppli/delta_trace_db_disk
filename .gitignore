@@ -14,3 +14,5 @@ venv/
 # Dart
 .dart_tool/
 dart/pubspec.lock
+/check_result.txt
+*.exe

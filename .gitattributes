@@ -1,3 +1,3 @@
-# データベースのファイルは、Windows で取り出すときに改行を変えると壊れる
-format_data/db*/** -text
+* text=auto eol=lf
+format_data/db*/** binary
 *.bat text eol=crlf

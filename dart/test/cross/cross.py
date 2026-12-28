@@ -181,7 +181,10 @@ def alternate(path, **options):
 def plain(d):
     """時刻と、その書き方の違いを除いた、比べられる形。"""
     if isinstance(d, dict):
-        return {k: plain(v) for k, v in d.items() if k != "time"}
+        d = {k: plain(v) for k, v in d.items() if k != "time"}
+        if "changes" in d and "commitId" in d:  # 1回の確定の中の、要素の順番は決まっていない
+            d["changes"].sort(key=lambda c: json.dumps(UtilNonFinite.encode(c), sort_keys=True))
+        return d
     if isinstance(d, (list, tuple)):
         return [plain(v) for v in d]
     return re.sub(r"(\.\d*?)0*(\+00:00|Z)$", r"\1Z", d) if isinstance(d, str) else d
@@ -229,6 +232,8 @@ class Twin:
 
     @staticmethod
     def same(what, a, b):
+        if what.startswith("execute") and not a.get("isSuccess", True) and not b.get("isSuccess", True):
+            return  # 失敗する要素が2つ以上あると、どれを知らせるかが違うことがある
         x, y = (json.dumps(UtilNonFinite.encode(plain(v)), ensure_ascii=False, sort_keys=True) for v in (a, b))
         if x != y:
             i = next(i for i, (p, q) in enumerate(zip(x + "$", y + "$")) if p != q)
@@ -250,7 +255,13 @@ def main(kind, mode, driver, seed, seconds):
     random_queries.DeltaTraceDiskDatabase = cls
     # 絵文字と全角文字の前後は、インメモリ版でも Python と Dart で違う（コードポイント順と UTF-16 順）
     random_queries.VALUES[random_queries.VALUES.index("😀")] = "å"
-    make = random_queries.query
+    make, small_sizes = random_queries.query, random_queries.small_sizes
+
+    def sizes(r):
+        small_sizes(r)
+        disk._format.KEY_PREFIX = 64  # 形式で決まっている大きさ
+
+    random_queries.small_sizes = sizes
 
     def query(r, prev):
         # Python では、同じ NaN のオブジェクトどうしが等しい扱いになることがあり、JSON を通すと変わる
@@ -264,6 +275,7 @@ def main(kind, mode, driver, seed, seconds):
     random_queries.query = query
     if kind == "extra":
         import random_extra
+        random_extra.small_sizes = sizes
         random_extra.DeltaTraceDiskDatabase = cls
         random_extra.main(seed, seconds)
     else:

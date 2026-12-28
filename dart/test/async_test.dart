@@ -339,7 +339,7 @@ void main() {
     }
     await Future.wait(jobs);
     expect(jsonEncode(await db.toDict()), jsonEncode(m.toDict()));
-    expect((await db.stats())["last_compaction"]["written_bytes"], isPositive);
+    expect((await db.stats())["data_bytes"], isPositive);
     expect(await db.verify(), isEmpty);
     await db.close();
     final again = await DeltaTraceDiskDatabase.open("$dir/db");

@@ -122,13 +122,6 @@ class _Open implements RandomAccessFile {
   @override
   void truncateSync(int length) => f.truncateSync(length);
   @override
-  void lockSync([
-    FileLock mode = FileLock.exclusive,
-    int start = 0,
-    int end = -1,
-  ]) => f.lockSync(mode, start, end);
-
-  @override
   void writeFromSync(List<int> buffer, [int start = 0, int? end]) {
     try {
       o.check("write", path);

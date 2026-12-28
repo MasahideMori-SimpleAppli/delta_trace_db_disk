@@ -105,7 +105,7 @@ class Compactor {
   late final _Writer _out;
   _Writer? _tmp;
   final Map<int, ReadFile> _open = {};
-  final List<ReadFile> _logs = [];
+  final List<ReadFile> _others = []; // 途中でやめたときにも閉じる
   late final Files _files = Files(_open, Cache(64), Cache(64));
   late final Set<int> _sparse;
   CompactResult? result;
@@ -128,7 +128,7 @@ class Compactor {
     final state = DbState()..load(m, _files);
     for (int n = m["log"]; n <= args.lastLog; n++) {
       final f = ReadFile(_p(logName(n)));
-      _logs.add(f);
+      _others.add(f);
       final int size = f.length;
       final index = LogIndex();
       final (_, complete) = state.replayLog(f, size, each: index.add);
@@ -194,7 +194,7 @@ class Compactor {
 
   /// 開いたファイルを閉じる。途中でやめたときは、書きかけのファイルも消す。
   void close() {
-    for (final f in [..._open.values, ..._logs]) {
+    for (final f in [..._open.values, ..._others]) {
       f.close();
     }
     try {
@@ -230,6 +230,7 @@ class Compactor {
     for (final n in logs) {
       if (n >= first || names.contains(indexName(n))) continue;
       final f = ReadFile(_p(logName(n)));
+      _others.add(f);
       try {
         final int size = f.length;
         left -= size;
@@ -439,6 +440,7 @@ class Compactor {
       ..close();
     _tmp = null;
     final f = ReadFile(t.path);
+    _others.add(f);
     try {
       final Map<String, dynamic> run = {};
       yield* _writeRun(

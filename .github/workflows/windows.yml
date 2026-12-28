@@ -8,7 +8,7 @@ name: windows
 on:
   workflow_dispatch:
   push:
-    branches: [dart-version]
+    branches: [follow-0.11.1]
     paths: [".github/workflows/windows.yml"]
 
 permissions:

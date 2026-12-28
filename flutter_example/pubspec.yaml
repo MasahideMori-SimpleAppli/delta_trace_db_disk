@@ -9,7 +9,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  delta_trace_db: ^0.10.1
+  delta_trace_db: ^0.11.1
   delta_trace_db_disk:
     path: ../dart
   material_ui: ^1.1.0

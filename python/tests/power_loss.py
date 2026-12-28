@@ -22,7 +22,7 @@ import time
 from delta_trace_db import *
 
 import kill_processes as kp
-from delta_trace_db_disk import CorruptedError, DeltaTraceDiskDatabase, ExtraQuery, _compact, _engine, _files, _logindex, _signs, _state
+from delta_trace_db_disk import CorruptedError, DeltaTraceDiskDatabase, _compact, _engine, _files, _logindex, _signs, _state
 
 PAGE = 4096
 MODULES = (_files, _engine, _compact, _logindex, _signs)
@@ -218,7 +218,7 @@ def record(root: str, r: random.Random, commits: int):
                 rec.add("ack", k)
                 x = r.random()
                 if r.random() < .05:
-                    d.execute_query(ExtraQuery.search_text("c1", "あ"))
+                    d.execute_query(kp.B.search_text("c1", "あ").build())
                 if x < .03:
                     d.create_savepoint()
                 elif x < .06 and not kp.undoes(k + 1):

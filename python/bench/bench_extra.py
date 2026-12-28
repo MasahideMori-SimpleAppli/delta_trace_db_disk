@@ -48,24 +48,24 @@ def main(items, commits):
             out = {}
 
             def patch(i):
-                q = ExtraQuery.patch("notes", FieldEquals("id", r.randrange(items)), [
-                    FieldUpdate(S.increment_, "n", 1), FieldUpdate(S.appendUnique_, "tags", values=[f"t{i % 9}"])], cause=cause(i))
+                q = RawQueryBuilder.patch("notes", FieldEquals("id", r.randrange(items)), [
+                    FieldUpdate(S.increment_, "n", 1), FieldUpdate(S.appendUnique_, "tags", values=[f"t{i % 9}"])], cause=cause(i)).build()
                 assert db.execute_query(q).is_success
 
             t = time.perf_counter()
             for i in range(commits):
                 patch(i)
             out[f"patch by id (index), ms ({commits} times)"] = round((time.perf_counter() - t) / max(commits, 1) * 1000, 3)
-            out["upsert 1 item (index)"] = ms(lambda: db.execute_query(ExtraQuery.upsert(
-                "notes", [{"id": 5, "n": 1}], ["id"], cause=cause(1))), 50)[0]
-            out["upsert 1 item (no index)"] = ms(lambda: db.execute_query(ExtraQuery.upsert(
-                "notes", [{"id": -1, "title": "x"}], ["title"], cause=cause(1))), 3)[0]
+            out["upsert 1 item (index)"] = ms(lambda: db.execute_query(RawQueryBuilder.upsert(
+                "notes", [{"id": 5, "n": 1}], ["id"], cause=cause(1)).build()), 50)[0]
+            out["upsert 1 item (no index)"] = ms(lambda: db.execute_query(RawQueryBuilder.upsert(
+                "notes", [{"id": -1, "title": "x"}], ["title"], cause=cause(1)).build()), 3)[0]
             # 最初の数回は、塊の目印を作りながら探す
-            first = [ms(lambda: db.execute_query(ExtraQuery.search_text("notes", "サーバー", limit=10)), 1)[0] for _ in range(9)]
+            first = [ms(lambda: db.execute_query(RawQueryBuilder.search_text("notes", "サーバー", limit=10).build()), 1)[0] for _ in range(9)]
             out["searchText, 1 word, the first 9"] = first
-            out["searchText, 1 word"] = ms(lambda: db.execute_query(ExtraQuery.search_text("notes", "サーバー", limit=10)))[0]
-            out["searchText, a sentence"] = ms(lambda: db.execute_query(ExtraQuery.search_text(
-                "notes", "試験の失敗と timeout の原因", ["title", "body"], limit=10)))[0]
+            out["searchText, 1 word"] = ms(lambda: db.execute_query(RawQueryBuilder.search_text("notes", "サーバー", limit=10).build()))[0]
+            out["searchText, a sentence"] = ms(lambda: db.execute_query(RawQueryBuilder.search_text(
+                "notes", "試験の失敗と timeout の原因", ["title", "body"], limit=10).build()))[0]
             last = db.commit_id
             H = lambda **k: db.search_history(HistoryQuery(**k))
             out["history: latest 10"] = ms(lambda: H(limit=10))[0]

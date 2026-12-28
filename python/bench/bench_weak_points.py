@@ -51,9 +51,9 @@ def append(path, size, times):
         def one():
             nonlocal i
             i += 1
-            r = db.execute_query(ExtraQuery.patch("logs", FieldEquals("id", 5), [
+            r = db.execute_query(RawQueryBuilder.patch("logs", FieldEquals("id", 5), [
                 FieldUpdate(S.append_, "rows", values=[{"at": "2026-12-28T01:00:00", "what": f"追加 {i}", "n": i}]),
-                FieldUpdate(S.set_, "updatedAt", i)], cause=cause(i)))
+                FieldUpdate(S.set_, "updatedAt", i)], cause=cause(i)).build())
             assert r.is_success
         one()
         out[f"append to a list of {size}, ms ({times} times)"] = ms(one, times)[0]
@@ -74,7 +74,7 @@ def text(path, items):
                     "。珍しい言葉: 量子ドット" if j % 50000 == 77 else ""), "n": j % 7} for j in range(i, min(i + 10000, items))]).build())
         db.compact()
     with DeltaTraceDiskDatabase(path, sync=False) as db:
-        run = lambda s, **k: db.execute_query(ExtraQuery.search_text("notes", s, limit=10, **k))
+        run = lambda s, **k: db.execute_query(RawQueryBuilder.search_text("notes", s, limit=10, **k).build())
         for name, s in (("a rare word", "量子ドット"), ("a word that is nowhere", "鉄道模型"), ("a common word", "索引"),
                         ("a sentence", "試験の失敗と timeout の原因")):
             out[f"searchText, {name}"], x = ms(lambda: run(s))
@@ -95,8 +95,8 @@ def history(path, items, commits):
         db.create_index("notes", "id")
         t = time.perf_counter()
         for i in range(commits):
-            assert db.execute_query(ExtraQuery.patch("notes", FieldEquals("id", r.randrange(items)), [
-                FieldUpdate(S.increment_, "n", 1)], cause=cause(i))).is_success
+            assert db.execute_query(RawQueryBuilder.patch("notes", FieldEquals("id", r.randrange(items)), [
+                FieldUpdate(S.increment_, "n", 1)], cause=cause(i)).build()).is_success
         out["patch by id, ms"] = round((time.perf_counter() - t) / commits * 1000, 3)
         t = time.perf_counter()
         db.compact()

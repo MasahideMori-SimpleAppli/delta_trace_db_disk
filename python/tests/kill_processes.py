@@ -20,8 +20,8 @@ import time
 
 from delta_trace_db import *
 
-from delta_trace_db_disk import DeltaTraceDiskDatabase, DiskDatabaseError, EnumFieldUpdateType, ExtraQuery, \
-    FieldUpdate, HistoryQuery, UndoQuery, _engine, _files, _state
+from delta_trace_db_disk import DeltaTraceDiskDatabase, DiskDatabaseError, \
+    HistoryQuery, UndoQuery, _engine, _files, _state
 from delta_trace_db_disk._state import Cache
 
 B = RawQueryBuilder
@@ -47,8 +47,8 @@ def op(k: int):
     if k % 97 == 0:
         return B.mask(target="c2", mask_fields=["t"], mask_value=f"m{k}").build()
     if k % 11 == 0:
-        return ExtraQuery.patch("c1", FieldGreaterThanOrEqual("k", k - 40), [FieldUpdate(EnumFieldUpdateType.set_, "p", k)],
-                                must_affect_at_least_one=False)
+        return B.patch("c1", FieldGreaterThanOrEqual("k", k - 40), [FieldUpdate(EnumFieldUpdateType.set_, "p", k)],
+                       must_affect_at_least_one=False).build()
     items = [{"id": -1, "k": k, "g": r.randrange(9), "t": "あ" * r.randrange(60)} for _ in
              range(r.choice([1, 1, 3, 200]))]
     return TransactionQuery([
@@ -76,7 +76,7 @@ class Model:
             return True
         self.before = self.db.to_dict() if undoes(k + 1) else None
         q = op(k)
-        if isinstance(q, ExtraQuery):  # 同じ変更を、インメモリ版にもある種類で行う
+        if isinstance(q, Query) and q.type is EnumQueryType.patch:  # 同じ変更を、インメモリ版にもある種類で行う
             assert all(u.type is EnumFieldUpdateType.set_ for u in q.updates)
             q = B.update(target=q.target, query_node=q.query_node, override_data={u.field: u.value for u in q.updates},
                          must_affect_at_least_one=False).build()
@@ -90,7 +90,7 @@ def check_caches(d) -> None:
     """目次と印は、いつ落ちても、答えを変えない。"""
     c = d.commit_id
     if "c1" in d.collection_names:
-        found = d.execute_query(ExtraQuery.search_text("c1", "あ")).hit_count
+        found = d.execute_query(B.search_text("c1", "あ").build()).hit_count
         assert found == sum("あ" in x.get("t", "") for x in d.collection_to_dict("c1")["data"])
     ask = lambda: [d.search_history(q).to_dict() for q in (
         HistoryQuery("c1", item_node=FieldEquals("k", c - 3), with_changes=True), HistoryQuery(limit=5, with_changes=True))]
@@ -158,7 +158,7 @@ def child(path: str, seed: int, where: str) -> None:
             if r.random() < .01:
                 d.create_savepoint()
             if r.random() < .05:
-                d.execute_query(ExtraQuery.search_text("c1", "あ"))
+                d.execute_query(B.search_text("c1", "あ").build())
             if not undoes(k + 1) and r.random() < (.2 if where.startswith("purge") else .003):
                 d.purge_history()
         except DiskDatabaseError:  # 整理用のプロセスが落ちた。本体は使い続けられる

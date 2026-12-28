@@ -40,7 +40,7 @@ def main():
         run(B.add(target="c", raw_add_data=[{"id": -1, "v": 9}], serial_key="id"))
         db.compact()
         undo(a)       # ログだけにある
-        run(ExtraQuery.patch("c", FieldEquals("id", 98), [FieldUpdate(EnumFieldUpdateType.append_, "l", values=[1])]))
+        run(RawQueryBuilder.patch("c", FieldEquals("id", 98), [FieldUpdate(EnumFieldUpdateType.append_, "l", values=[1])]).build())
         expected = {"commit": db.commit_id, "indexes": db.list_indexes(), "collections": db.to_dict()["collections"]}
         assert [d["id"] for d in expected["collections"]["c"]["data"]] == list(range(101)) and db.verify() == []
     os.remove(os.path.join(path, "LOCK"))

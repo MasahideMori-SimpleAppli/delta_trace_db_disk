@@ -25,7 +25,7 @@ def main():
             assert db.execute_query_object(b.build() if hasattr(b, "build") else b).is_success
 
         def patch(name, *updates):
-            run(ExtraQuery.patch(name, FieldEquals("id", 1), list(updates)))
+            run(RawQueryBuilder.patch(name, FieldEquals("id", 1), list(updates)).build())
 
         rows = [{"n": i, "t": f"記録 {i}"} for i in range(300)]
         run(B.add(target="c", raw_add_data=[{"id": i, "v": i, "rows": rows if i == 1 else [], "m": None} for i in range(3)]))
@@ -38,7 +38,7 @@ def main():
         run(B.copy_collection(target="c", copy_to="d"))
         patch("d", FieldUpdate(F.append_, "m.l", values=[float("inf")]), FieldUpdate(F.remove_, "v"))  # 元のコレクションには影響しない
         patch("c", FieldUpdate(F.append_, "rows", values=[None]))
-        run(ExtraQuery.patch("c", FieldEquals("id", 1), [FieldUpdate(F.remove_, "none")]))  # 何も変わらない
+        run(RawQueryBuilder.patch("c", FieldEquals("id", 1), [FieldUpdate(F.remove_, "none")]).build())  # 何も変わらない
         expected = {"commit": db.commit_id, "indexes": db.list_indexes(), "collections": db.to_dict()["collections"]}
         assert db.verify() == []
     for n in os.listdir(path):

@@ -73,11 +73,11 @@ class _MemoPageState extends State<MemoPage> {
               sortObj: SingleSort(field: "id", reversed: true),
               limit: _pageSize,
             ).build()
-          : ExtraQuery.searchText(
+          : RawQueryBuilder.searchText(
               target: "memos",
               text: text,
               limit: _pageSize,
-            ),
+            ).build(),
     );
     if (!mounted || request != _request) return;
     setState(() {

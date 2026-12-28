@@ -416,6 +416,10 @@ class Engine {
   }
 
   // ------------------------------------------------------------ 整理
+  /// 整理の間に複製したコレクションや、一部だけを変えた要素が、整理の前のファイルをまだ使っているか。
+  /// それらは、次の整理で使わなくなる。
+  bool holdsOldFiles = false;
+
   int get pendingBytes => _frozenBytes + _size - logHeader.length;
 
   /// 整理したほうがよいか。
@@ -547,8 +551,14 @@ class Engine {
     lastCompaction = {"written_bytes": r.written, "seconds": r.seconds};
     // もう使わないファイルを閉じる。Windows では、開いている間は消せない
     final Set<dynamic> used = {...(m["files"] as Map<String, dynamic>).values};
+    final Set<ReadFile> held = heldBy(state.cols.values);
+    holdsOldFiles = false;
     _data.removeWhere((name, f) {
       if (used.contains(name)) return false;
+      if (held.contains(f)) {
+        holdsOldFiles = true;
+        return false;
+      }
       f.close();
       _blocks.removeWhere((k) => k.$1 == f.path);
       _indexes.removeWhere((k) => k.$1 == f.path);
@@ -556,6 +566,10 @@ class Engine {
     });
     _logs.removeWhere((n, f) {
       if (n >= (m["log"] as int)) return false;
+      if (held.contains(f)) {
+        holdsOldFiles = true;
+        return false;
+      }
       f.close();
       return true;
     });

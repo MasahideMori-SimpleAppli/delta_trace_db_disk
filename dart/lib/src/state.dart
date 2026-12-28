@@ -91,6 +91,46 @@ class Grown {
   }
 }
 
+/// [cols] を読むのに使うファイル。
+Set<ReadFile> heldBy(Iterable<Col> cols) {
+  final Set<ReadFile> out = Set.identity();
+  final Set<Base> bases = Set.identity();
+  void base(Base b) {
+    if (!bases.add(b)) return;
+    for (final ref in b.blocks) {
+      out.add(b.files![ref[0]]);
+      for (final p in ref[7]) {
+        out.add(b.files![p[0]]);
+      }
+    }
+    for (final run in b.runs.values.expand((r) => r)) {
+      for (final ref in run.blocks) {
+        out.add(b.files![ref[0]]);
+      }
+    }
+  }
+
+  void row(Object? v) {
+    switch (v) {
+      case Located():
+        out.add(v.f);
+      case Below():
+        base(v.base);
+      case Grown():
+        row(v.base);
+        v.edits.forEach(row);
+    }
+  }
+
+  for (final c in cols) {
+    base(c.base);
+    for (final l in c.layers) {
+      l.rows.values.forEach(row);
+    }
+  }
+  return out;
+}
+
 Uint8List rowBytes(Object v) =>
     v is Uint8List ? v : (v as Located).f.read(v.off, v.size);
 

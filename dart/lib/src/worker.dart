@@ -430,6 +430,10 @@ class Worker {
 
   Future<int> purgeHistory(int? keepFrom) => _exclusive(() async {
     if (keepFrom == null) await _compact(full: true);
+    // 整理の間の変更が、前のファイルを使っていれば、もう一度整理して使わないようにする
+    for (int i = 0; i < 5 && e.holdsOldFiles; i++) {
+      await _compact(full: keepFrom == null);
+    }
     while (_jobs > 0) {
       await (_idle ??= Completer()).future; // 複製などが、消す予定のファイルを読んでいる
     }

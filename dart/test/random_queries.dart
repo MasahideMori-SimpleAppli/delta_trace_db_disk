@@ -15,6 +15,8 @@ import 'package:delta_trace_db_disk/delta_trace_db_disk.dart';
 import 'package:delta_trace_db_disk/src/sizes.dart' as sizes;
 import 'package:logging/logging.dart';
 
+import 'split_compaction.dart';
+
 typedef Item = Map<String, dynamic>;
 
 const double nan = double.nan, inf = double.infinity;
@@ -480,6 +482,9 @@ void oneSequence(int seed, String root, Count count, {int steps = 60}) {
 
   var m = DeltaTraceDatabase();
   var d = open(path);
+  // 半分は、整理の間に他の操作が入る場合を試す
+  final bool split = seed % 4 >= 2;
+  var compaction = SplitCompaction(d);
   if (seed.isEven) {
     for (final f in ["a", "b", "o.x"]) {
       d.createIndex("c1", f);
@@ -551,11 +556,18 @@ void oneSequence(int seed, String root, Count count, {int steps = 60}) {
         (a.type == EnumQueryType.search || a.type == EnumQueryType.getAll)) {
       prev = [for (final i in a.result.take(5)) copy(i)];
     }
+    if (split) {
+      compaction.step(r);
+      same("contents after a step of a compaction");
+      add(count, "steps with a running compaction", compaction.running ? 1 : 0);
+    }
     final double x = r.nextDouble();
     if (x >= .15) continue;
+    if (x < .14) r.p(.8) ? compaction.finish() : compaction.cancel();
     if (x < .05) {
       d.close();
       d = open(path);
+      compaction = SplitCompaction(d);
       add(count, "reopened");
     } else if (x < .08) {
       d.compact(full: r.p(.3));
@@ -594,6 +606,8 @@ void oneSequence(int seed, String root, Count count, {int steps = 60}) {
     states[d.commitId] = content(m.toDict());
     same("contents after an operation $x");
   }
+  compaction.finish();
+  check.same(content(m.toDict()), content(d.toDict()), () => ["the end"]);
   final List<String> bad = d.verify();
   check(bad.isEmpty, () => ["verify", bad]);
 
@@ -603,17 +617,24 @@ void oneSequence(int seed, String root, Count count, {int steps = 60}) {
         "${[for (int i = first + 1; i <= d.commitId; i++) i]}",
     () => ["history"],
   );
-  for (final int i in {
+  for (int i in {
     first,
     d.commitId,
     r.range(first, d.commitId + 1),
     r.range(first, d.commitId + 1),
   }) {
-    final int got = r.p(.5) && i > first
-        ? d.restoreTo("$root/r$i", time: history[i - first - 1].time)
-        : d.restoreTo("$root/r$i", commitId: i);
+    final String dest = "$root/r$i";
+    final int got;
+    if (r.p(.5) && i > first) {
+      final time = history[i - first - 1].time;
+      got = d.restoreTo(dest, time: time);
+      // Windows の時計は粗いので、同じ時刻の確定が続くことがある。そのときは最後のもの
+      i = history.lastWhere((h) => h.time == time).commitId;
+    } else {
+      got = d.restoreTo(dest, commitId: i);
+    }
     check(got == i, () => ["restored commit", got, i]);
-    final e = open("$root/r$i");
+    final e = open(dest);
     check(e.commitId == i, () => ["commitId"]);
     // 索引の作成などで作られた番号には、記録した中身が無い
     final int k = states.keys.where((j) => j <= i).reduce(max);

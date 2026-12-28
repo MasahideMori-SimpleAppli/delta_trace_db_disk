@@ -154,6 +154,7 @@ if (!u.isSuccess) print(u.errorMessage); // 後で変えられていたら、何
 
 await db.restoreTo(dest, commitId: 1200); // その時点の内容を、別のフォルダに作る
 await db.restoreTo(dest, time: DateTime.now().subtract(const Duration(days: 1)));
+// Windows の時計は細かくないので、続けて行った確定は同じ時刻になることがある。1つを正確に選ぶなら commitId を使う
 await db.backup(dest); // 動かしたまま複製できる。そのまま開ける
 ```
 

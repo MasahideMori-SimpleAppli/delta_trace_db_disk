@@ -12,11 +12,14 @@ import 'package:delta_trace_db_disk/src/sizes.dart' as sizes;
 import 'package:logging/logging.dart';
 
 import '../random_queries.dart' show smallSizes;
+import '../split_compaction.dart';
 
 void main() {
   Logger.root.level = Level.OFF;
   final Map<int, DeltaTraceDiskDatabaseSync> open = {};
   final Map<int, List<String>> calls = {};
+  final Map<int, SplitCompaction> compactions = {};
+  final Random random = Random(1);
   int last = 0;
   while (true) {
     final String? line = stdin.readLineSync(encoding: utf8);
@@ -35,10 +38,24 @@ void main() {
           autoCompact: a["autoCompact"] ?? true,
         );
         calls[last] = [];
+        compactions[last] = SplitCompaction(open[last]!);
         return last;
       }
       final int id = a["db"];
       final db = open[id]!;
+      switch (a["op"]) {
+        case "query":
+          compactions[id]!.step(random);
+        case "close" ||
+            "createIndex" ||
+            "dropIndex" ||
+            "compact" ||
+            "savepoint" ||
+            "purge":
+          random.nextBool()
+              ? compactions[id]!.finish()
+              : compactions[id]!.cancel();
+      }
       return switch (a["op"]) {
         "close" => () {
           db.close();

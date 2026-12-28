@@ -11,6 +11,7 @@ import 'package:delta_trace_db_disk/src/sizes.dart' as sizes;
 import 'package:test/test.dart';
 
 import 'helper.dart';
+import 'split_compaction.dart';
 
 typedef Db = DeltaTraceDiskDatabaseSync;
 typedef Item = Map<String, dynamic>;
@@ -296,6 +297,51 @@ void main() {
     expect(find(db, FieldEquals("k", 1)).single["l"], want);
     db.compact();
     expect(find(db, FieldEquals("k", 1)).single["l"], want);
+    db.close();
+  });
+
+  test("changes during a compaction that use the files before it", () {
+    final db = Db(path, autoCompact: false);
+    add(db, [
+      {"k": 1, "l": List.filled(20000, "xxxx")},
+    ]);
+    db.compact();
+    add(db, [
+      {"k": 2, "l": List.filled(20000, "yyyy")},
+    ]);
+    final c = SplitCompaction(db)..begin();
+    for (final k in [1, 2]) {
+      db.executeQuery(
+        ExtraQuery.patchOne(
+          target: "c",
+          queryNode: FieldEquals("k", k),
+          updates: [
+            FieldUpdate(EnumFieldUpdateType.append_, "l", values: [k]),
+          ],
+        ),
+      );
+    }
+    db.executeQuery(
+      RawQueryBuilder.copyCollection(target: "c", copyTo: "d").build(),
+    );
+    c.finish();
+    void same() {
+      for (final target in ["c", "d"]) {
+        for (final (k, t) in [(1, "xxxx"), (2, "yyyy")]) {
+          expect(find(db, FieldEquals("k", k), target: target).single["l"], [
+            ...List.filled(20000, t),
+            k,
+          ]);
+        }
+      }
+    }
+
+    same();
+    db.compact(); // ここで、前のファイルを使わなくなる
+    same();
+    db.purgeHistory();
+    same();
+    expect(db.verify(), isEmpty);
     db.close();
   });
 

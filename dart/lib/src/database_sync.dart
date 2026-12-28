@@ -8,6 +8,9 @@ import 'errors.dart';
 import 'jobs.dart' as jobs;
 import 'queries.dart';
 
+/// テスト用。
+Engine engineOf(DeltaTraceDiskDatabaseSync db) => db._e;
+
 /// (en) The synchronous version of DeltaTraceDiskDatabase, for command line
 /// tools and tests. Every method blocks the isolate until it finishes, and the
 /// log is compacted during a query when it becomes large. Use

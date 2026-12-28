@@ -8,7 +8,7 @@ library;
 
 export 'src/core.dart' show HistoryEntry;
 export 'src/database.dart';
-export 'src/database_sync.dart';
+export 'src/database_sync.dart' hide engineOf;
 export 'src/errors.dart';
 export 'src/queries.dart' hide queryFromDict, transactionQueryFromDict;
 export 'src/update.dart' show EnumFieldUpdateType, FieldUpdate;

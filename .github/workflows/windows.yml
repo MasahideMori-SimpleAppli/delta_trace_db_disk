@@ -60,7 +60,7 @@ jobs:
           .\kill.exe 2 100
           .\random.exe 2 40
 
-      - name: Tests of the example application
+      - name: Tests of the example application, and the longest frame
         if: success() || failure()
         working-directory: flutter_example
         run: |

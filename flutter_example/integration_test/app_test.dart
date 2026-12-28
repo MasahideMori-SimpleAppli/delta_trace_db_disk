@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:delta_trace_db/delta_trace_db.dart';
@@ -65,57 +66,89 @@ void main() {
   });
 
   testWidgets("the screen keeps moving during heavy work", (tester) async {
-    final db = await DeltaTraceDiskDatabase.open("${dir.path}/db");
     await tester.pumpWidget(
       const MaterialApp(home: Center(child: CircularProgressIndicator())),
     );
-    bool done = false;
-    final all = Stopwatch()..start();
-    Future<void> work() async {
-      for (int i = 0; i < 50; i++) {
-        final r = await db.executeQuery(
-          RawQueryBuilder.add(
-            target: "a",
-            rawAddData: [
-              for (int k = 0; k < 2000; k++) {"id": -1, "s": "name $k"},
-            ],
-            serialKey: "id",
-          ).build(),
-        );
-        if (!r.isSuccess) throw StateError("add");
+    String stage = "";
+
+    /// [work] の間、画面を描き続け、1コマにかかった一番長い時間（ミリ秒）を返す。
+    Future<int> longestFrame(String name, Future<void> Function() work) async {
+      bool done = false;
+      final all = Stopwatch()..start();
+      final running = work().whenComplete(() => done = true);
+      int longest = 0, frames = 0;
+      String at = "";
+      while (!done) {
+        final w = Stopwatch()..start();
+        final String now = stage;
+        await tester.pump(const Duration(milliseconds: 1));
+        frames++;
+        if (w.elapsedMilliseconds <= longest) continue;
+        longest = w.elapsedMilliseconds;
+        at = now;
       }
-      final heavy = [
-        for (int i = 0; i < 5; i++)
-          db.executeQuery(
-            RawQueryBuilder.search(
-              target: "a",
-              queryNode: FieldMatchesRegex("s", "$i\$"),
-              sortObj: SingleSort(field: "s", reversed: true),
-              limit: 100,
-            ).build(),
-          ),
-      ];
-      await Future.wait([...heavy, db.compact(full: true)]);
+      await running;
+      // ignore: avoid_print
+      print(
+        "RESULT $name: $frames frames in ${all.elapsedMilliseconds} ms, "
+        "the longest frame $longest ms${at.isEmpty ? "" : " ($at)"}",
+      );
+      expect(frames, greaterThan(20));
+      return longest;
     }
 
-    final running = work().whenComplete(() => done = true);
-    int longest = 0, frames = 0;
-    while (!done) {
-      final w = Stopwatch()..start();
-      await tester.pump(const Duration(milliseconds: 1));
-      longest = max(longest, w.elapsedMilliseconds);
-      frames++;
-    }
-    await running;
-    all.stop();
-    // ignore: avoid_print
-    print(
-      "RESULT ${Platform.operatingSystem} ${Platform.operatingSystemVersion}: "
-      "$frames frames in ${all.elapsedMilliseconds} ms, "
-      "the longest frame $longest ms",
+    // 比べるためのもの。データベースを使わず、2つの isolate が計算だけをする
+    stage = "";
+    final int other = await longestFrame(
+      "only calculation in 2 isolates",
+      () => Future.wait([for (int i = 0; i < 2; i++) Isolate.run(_calculate)]),
     );
-    expect(frames, greaterThan(20));
-    expect(longest, lessThan(500));
-    await db.close();
+
+    final List<int> longest = [];
+    for (int round = 1; round <= 3; round++) {
+      final db = await DeltaTraceDiskDatabase.open("${dir.path}/db$round");
+      longest.add(
+        await longestFrame("the database, round $round", () async {
+          for (int i = 0; i < 50; i++) {
+            stage = "adding, $i";
+            final r = await db.executeQuery(
+              RawQueryBuilder.add(
+                target: "a",
+                rawAddData: [
+                  for (int k = 0; k < 2000; k++) {"id": -1, "s": "name $k"},
+                ],
+                serialKey: "id",
+              ).build(),
+            );
+            if (!r.isSuccess) throw StateError("add");
+          }
+          stage = "searches and a compaction";
+          final heavy = [
+            for (int i = 0; i < 5; i++)
+              db.executeQuery(
+                RawQueryBuilder.search(
+                  target: "a",
+                  queryNode: FieldMatchesRegex("s", "$i\$"),
+                  sortObj: SingleSort(field: "s", reversed: true),
+                  limit: 100,
+                ).build(),
+              ),
+          ];
+          await Future.wait([...heavy, db.compact(full: true)]);
+        }),
+      );
+      await db.close();
+    }
+    // 他のプログラムの影響で1回だけ遅いことがあるので、真ん中の値で確かめる
+    expect((longest..sort())[1], lessThan(500 + other));
   });
+}
+
+int _calculate() {
+  final w = Stopwatch()..start();
+  int n = 0;
+  while (w.elapsedMilliseconds < 3000) {
+    n += [for (int i = 0; i < 1000; i++) "$i"].length;
+  }
+  return n;
 }

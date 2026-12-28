@@ -7,30 +7,30 @@ Windows の Flutter Desktop アプリで使うことを想定しています。
 - 読み書きと検索は全て別の isolate で行います。重い処理の間も、アプリの画面は止まりません。
 - クエリが成功を返した時点で、変更はディスクに保存されています。
 - 履歴が残り、過去のどの時点の内容にも復元できます。1回の変更だけを取り消すこともできます。
-- ファイルは Python版（0.6.0）と同じ形式です。どちらで作ったデータベースも、もう片方でそのまま開いて、続きを書けます。
-- 保存の仕組みは全て自前です。他のデータベースやネイティブのライブラリは使いません。
+- ファイルは Python版と同じ形式です。どちらで作ったデータベースも、もう片方でそのまま開いて、続きを書けます。
+- 他のデータベースやネイティブのライブラリは要りません。
 
 ## 必要なもの
 
 - Dart 3.8.1 以上（Flutter 3.32 以上）。試験をしたのは Dart 3.14 と Flutter 3.50.4 です
-- `delta_trace_db` 0.11.1 以上、0.12 未満
+- `delta_trace_db` 0.11.2 以上、0.12 未満
 
 動作の確認は Windows と Linux で行いました。macOS では試していません。
 Web では使えません。Android と iOS も試していません。
 
 ## 組み込み方
 
-pub.dev には公開していないので、フォルダか Git のリポジトリを指定します。
+フォルダか Git のリポジトリを指定します。
 
 ```yaml
 dependencies:
-  delta_trace_db: ^0.11.1
+  delta_trace_db: ^0.11.2
   delta_trace_db_disk:
     path: ../delta_trace_db_disk/dart
   path_provider: ^2.1.0
 ```
 
-Git から直接取り込むときは、`path:` の代わりに次のように書きます（非公開なので、そのPCの git で読める必要があります）。
+Git から直接取り込むときは、`path:` の代わりに次のように書きます。
 
 ```yaml
   delta_trace_db_disk:
@@ -150,13 +150,14 @@ final h = await db.searchHistory(
 
 final u = await db.undo(UndoQuery(1200)); // 1200番の確定による変更だけを戻す
 if (!u.isSuccess) print(u.errorMessage); // 後で変えられていたら、何も変えずに理由を返す
-// コレクションを丸ごと入れ替えた変更を、順番を入れ違えて取り消した後は、戻せるはずの変更も断ることがまれにある（Python版も同じ）
 
 await db.restoreTo(dest, commitId: 1200); // その時点の内容を、別のフォルダに作る
 await db.restoreTo(dest, time: DateTime.now().subtract(const Duration(days: 1)));
 // Windows の時計は細かくないので、続けて行った確定は同じ時刻になることがある。1つを正確に選ぶなら commitId を使う
 await db.backup(dest); // 動かしたまま複製できる。そのまま開ける
 ```
+
+コレクションを丸ごと入れ替えた変更を、行った順番と違う順番で取り消した後は、取り消せるはずの変更でも、まれに断られます。
 
 履歴は、削除するまで残ります。長く使うときは、定期的に古い履歴を削除してください。
 
@@ -169,13 +170,13 @@ await db.purgeHistory();               // 全ての履歴を削除し、消し�
 クエリに `cause` を付けておくと、変更の理由が履歴に残ります。個人情報を消すときは、クエリで消した後に、引数なしの
 `purgeHistory()` を呼んでください。それまでは、履歴の中に元の値が残っています。
 
-**`HistoryQuery` と `UndoQuery` は、ディスク保存版だけの機能です。** メモリ版（`delta_trace_db`）には、当面入れません（2026-12-28 の
-時点での整理）。メモリ版の `executeQueryObject` に渡すと、`Unsupported query class` の例外になります。
+**`HistoryQuery` と `UndoQuery` は、ディスク保存版だけで使えます。** メモリ版（`delta_trace_db`）の `executeQueryObject` に渡すと、
+`Unsupported query class` の例外になります。
 
-入れないのは、メモリ版では、クエリの保存をサーバーなどの使う側でそれぞれ実装するためです。
-[サーバーのサンプル](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_py_server_example)のように、実行したクエリを `cause` も含めて残しておき、
-それを読む専用の口を用意すれば、メモリ版でも履歴を取れます。ディスク保存版は、履歴をデータベースの中に持っているので、
-クエリとして用意しています。
+メモリ版では、実行したクエリを、サーバーなどの使う側で保存します。
+[サーバーのサンプル](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_py_server_example)のように、`cause` も含めて保存しておき、
+それを読む専用のエンドポイントを用意すると、メモリ版でも履歴を取得できます。ディスク保存版は、履歴をデータベースの中に
+持っているので、クエリだけで検索と取り消しができます。
 
 このパッケージを使わず、`delta_trace_db` だけを使うアプリから、ディスク保存版のサーバーへ送るときは、JSON を自分で作り、
 結果も JSON のまま読みます。書き方は [python/README_JA.md](../python/README_JA.md) の「変更理由の検索と、1回の変更の取り消し」にあります。
@@ -231,9 +232,15 @@ await db.stats();  // ファイルの大きさ、整理の状況、開いたと�
 
 記録は、パッケージ `logging` の `delta_trace_db_disk` という名前で出ます。
 
-## 0.5.0 からの更新
+## 前の版からの更新
 
-`delta_trace_db` 0.11.1 に合わせました。ファイル形式は変わらないので、データベースはそのまま開けます。
+ファイル形式は変わらないので、前の版のデータベースは、そのまま開けます。
+
+### 0.6.0 から
+
+`delta_trace_db` 0.11.2 以上が要ります。使い方は変わりません。
+
+### 0.5.0 から
 
 | 0.5.0 | 0.6.0 |
 |---|---|
@@ -315,7 +322,7 @@ await db.stats();  // ファイルの大きさ、整理の状況、開いたと�
 
 ```sh
 dart pub get
-dart test                                       # delta_trace_db 0.11.1 のテスト（40ファイル）も、この上で実行する
+dart test                                       # delta_trace_db の公開テストも、ディスク保存版の上で実行する
 dart run test/random_queries.dart 1 60          # メモリ版との比較（種、秒数）
 dart run test/power_loss.dart 1 60              # 電源断の模擬
 dart compile exe test/kill_processes.dart -o kill.exe && ./kill.exe 1 60   # 強制終了
@@ -328,15 +335,8 @@ Windows の試験は、GitHub の Actions の「windows」で行います（`.gi
 手元の Windows では、リポジトリの直下の `check_windows.bat` をダブルクリックすると、試験をして `check_result.txt` に結果を書きます。
 Flutter の Windows 向けの開発環境（Visual Studio の C++ の部品と、Windows の開発者モード）が必要です。
 
-`delta_trace_db` の新しい版に合わせるときは、次のように分けてください。
-
-- `HistoryQuery`、`HistoryResult`、`UndoQuery`、`UndoResult` は、**消さずに残します。** 当面、本体には入れず、ディスク保存版だけで持つと
-  決めたものです（2026-12-28）。
-- それ以外のクエリの種類とクラスは、本体のものを使います。`lib/src/query_run.dart`、`text.dart`、`update.dart` は、
-  本体と同じ結果を、ディスクから少しずつ読んで出すためのものです。本体の変更に合わせてください。
-- `test/compat/` を、本体の新しい版のテストに入れ替えます（`adapter.dart` と `listener_and_sort_test.dart` は残します）。
-
-ファイル形式は [docs/FORMAT.md](../docs/FORMAT.md) にあります。
+ファイル形式は [docs/FORMAT.md](../docs/FORMAT.md)、`delta_trace_db` の新しい版に合わせる手順は
+[docs/DEVELOPMENT.md](../docs/DEVELOPMENT.md) にあります。
 
 ## ライセンス
 

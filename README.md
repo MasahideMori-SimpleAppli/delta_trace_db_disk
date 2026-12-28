@@ -10,10 +10,10 @@ A disk-based version of DeltaTraceDB, for servers (Python) and for desktop appli
   Both packages read and write the same files.
 - `flutter_example/`: a small Flutter application for Windows that uses the Dart package.
 - `docs/FORMAT.md`: the file format (Japanese). It does not depend on a language.
-- `format_data/`: sample databases and their expected contents, shared by all implementations,
-  with small readers in Python and Dart written only from the document.
+- `format_data/`: sample databases and their expected contents, with small example readers in Python and Dart.
+- `docs/DEVELOPMENT.md`: notes for people who change the packages (Japanese).
 
-Each language has its own version and its own tag, such as `python-v0.6.0`.
+The Python and Dart packages have their own version numbers.
 
 [CHANGELOG.md](CHANGELOG.md) lists the changes (Japanese).
 
@@ -26,9 +26,10 @@ DeltaTraceDB のディスク保存版です。サーバー（Python）と、デ�
 - `flutter_example/`: Dart のパッケージを使う、Windows 用の小さな Flutter アプリ
 - `check_windows.bat`: Windows の PC で、Dart版の試験をまとめて行うもの
 - `docs/FORMAT.md`: ファイル形式の仕様書。言語に依存しません
-- `format_data/`: 見本のデータベースと、読めるべき中身。どの言語の実装でも共通で使います。仕様書だけから書いた、Python と Dart の小さな読み取り例もあります
+- `format_data/`: 見本のデータベースと、読めるべき中身。Python と Dart の小さな読み取り例もあります
+- `docs/DEVELOPMENT.md`: パッケージを変更する人のための説明
 
-版の番号とタグは、`python-v0.6.0` のように言語ごとに分けます。変更点は [CHANGELOG.md](CHANGELOG.md) にあります。
+版の番号は、Python版と Dart版で別々に付けます。変更点は [CHANGELOG.md](CHANGELOG.md) にあります。
 
 ## License
 

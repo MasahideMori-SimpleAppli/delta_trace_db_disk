@@ -6,13 +6,13 @@ A disk-based database for servers that executes the same queries as
 [delta_trace_db](https://pypi.org/project/delta-trace-db/).
 
 - Queries, results, permissions, aggregation, CSV and merge are the same as `delta_trace_db`. Clients do not change.
-- The storage engine is written from scratch in pure Python. The only dependency is `delta-trace-db`.
+- It is pure Python. No other database is needed, and the only dependency is `delta-trace-db`.
 - A change is on the disk when the query returns a successful result.
 - The history is kept, and the contents at any past commit can be restored.
 - AIs can use it for their own work: search for the reasons of past changes, undo one change, update parts of an item,
   loose text search, an MCP server and a command.
 
-`delta-trace-db` 0.11.1 (below 0.12) and Python 3.12 or later on Linux or macOS are required. Windows is not supported yet.
+`delta-trace-db` 0.11.2 (below 0.12) and Python 3.12 or later on Linux or macOS are required. Windows is not supported yet.
 
 ```python
 from delta_trace_db import *
@@ -52,11 +52,10 @@ r = db.execute_dry_run(DryRunQuery(query))   # what would change. Nothing is cha
   in one transaction.
 - These queries can also be sent as JSON. `HistoryQuery` and `UndoQuery` can read old values, so with permissions they are
   only executed with `execute_query_object(q, permissions, allow_history=True)`.
-- `HistoryQuery` and `UndoQuery` only exist in the disk-based version, and `delta-trace-db` raises `ValueError`
-  (`Unsupported query class`) for them. This is the current plan as of December 2026. With `delta-trace-db`, each server
-  saves the queries by itself, as in the [server example](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_py_server_example),
-  so a server that needs the history can provide its own endpoint that reads the saved queries. The disk-based version
-  keeps the history in the database, so it provides these queries.
+- `HistoryQuery` and `UndoQuery` are only available in the disk-based version, which keeps the history in the database.
+  `delta-trace-db` raises `ValueError` (`Unsupported query class`) for them. With `delta-trace-db`, the server saves the
+  executed queries, as in the [server example](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_py_server_example).
+  A server that needs the history can provide an endpoint that reads the saved queries.
 - `patch`, `patchOne`, `upsert` and `searchText` need their own permissions. `update` or `search` is not enough.
 - A client that only has `delta-trace-db` writes and reads `HistoryQuery` and `UndoQuery` as JSON,
   such as `{"className": "UndoQuery", "commitId": 1200}`. Omitted keys have their default values.
@@ -104,8 +103,10 @@ dtdb history tasks -w id=0 --changes
 
 ## Updating from older versions
 
-- Databases made by 0.1.0 to 0.5.0 can be opened as they are.
-- From 0.5.0, `ExtraQuery`, `ExtraQueryResult` and the own `FieldUpdate` were removed, because `delta-trace-db` has them now: use
+- Databases made by older versions can be opened as they are.
+- From 0.6.0, `delta-trace-db` 0.11.2 or later is required. `max_result_bytes` counts floats as the Dart version writes them,
+  so the number of returned items can change if they have very large or very small floats, such as `1e16`.
+- From 0.5.0, `ExtraQuery`, `ExtraQueryResult` and the `FieldUpdate` of this package were removed, because `delta-trace-db` has them now: use
   `RawQueryBuilder.patch(...).build()` and so on, and `QueryResult`. **Review the permissions**: `patch`, `patchOne`, `upsert` and
   `searchText` need their own. Wrong values in JSON raise `QueryFormatError` (a `ValueError`) that says where the mistake is.
   The file format did not change. See [CHANGELOG.md](../CHANGELOG.md) (Japanese) for the fixed bugs.
@@ -131,7 +132,7 @@ dtdb history tasks -w id=0 --changes
   nearest savepoint.
 - Reading an item reads all of its lists, even though appending to a long list only saves what was appended.
 
-See [docs/FORMAT.md](../docs/FORMAT.md) (Japanese) for the file format, and README_JA.md for the settings,
+See [docs/FORMAT.md](../docs/FORMAT.md) (Japanese) for the file format, and [README_JA.md](README_JA.md) for the settings,
 benchmarks and tests.
 
 ## License

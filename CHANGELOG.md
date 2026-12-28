@@ -1,6 +1,15 @@
 # 変更履歴
 
-版は言語ごとに付けます。0.6.0 は、Python版と Dart版の両方です。
+版は言語ごとに付けます。0.6.0 と 0.6.1 は、Python版と Dart版の両方です。
+
+## 0.6.1
+
+`delta-trace-db` 0.11.2 に合わせました。**ファイル形式は変わりません。** 前の版のデータベースは、そのまま開けます。
+
+- `delta-trace-db`（Dart は `delta_trace_db`）0.11.2 以上、0.12 未満が要ります。
+- Python版: `max_result_bytes` の大きさを、小数を Dart版の書き方で数えるようになりました。`1e16` や `1e-7` のような小数があるときに、
+  Python版と Dart版で返る件数が違うことがなくなります。Python版では、返る件数が前の版と変わることがあります。
+- 使い方の説明を見直しました。
 
 ## 0.6.0
 
@@ -9,20 +18,20 @@
 ### 使う側に影響する変更
 
 - `delta-trace-db`（Dart は `delta_trace_db`）0.11.1 以上、0.12 未満が要ります。
-- 本体に同じものが入ったので、`ExtraQuery`、`EnumExtraQueryType`、`ExtraQueryResult` と、自前の `FieldUpdate`、
+- `delta_trace_db` に同じものが入ったので、`ExtraQuery`、`EnumExtraQueryType`、`ExtraQueryResult` と、このパッケージの `FieldUpdate`、
   `EnumFieldUpdateType` を無くしました。`RawQueryBuilder.patch(...).build()` などと、`QueryResult` を使ってください。書き換えの表は、
   [Python版](python/README_JA.md) と [Dart版](dart/README_JA.md) の説明にあります。JSON の形は同じです。
 - **`patch`、`patchOne`、`upsert`、`searchText` は、それぞれの権限が要ります。** 0.5.0 では、`update`、`add`、`search` の権限で使えました。
-  本体と同じにしたものです。`patch` は、項目を消すこともできるためです。
+  `delta_trace_db` と同じにしたものです。`patch` は、項目を消すこともできるためです。
 - JSON のクエリの値が間違っているときは、`QueryFormatError` になり、どこがどう間違いかを知らせます。
   `HistoryQuery` と `UndoQuery` も同じです。
 - Dart版: 条件の JSON に `value` が無いと、エラーになります。0.5.0 では null と比べていたので、`delete` で、その項目を持たない要素まで
-  消えることがありました（本体 0.11.0 の修正）。
+  消えることがありました（`delta_trace_db` 0.11.0 の修正）。
 - `HistoryQuery` と `UndoQuery` は、これまでどおりディスク保存版だけの機能です。
 
 ### 加えたもの
 
-本体 0.11 の次の機能が使えます。結果は、インメモリ版と同じです。
+`delta_trace_db` 0.11 の次の機能が使えます。結果は、インメモリ版と同じです。
 
 - `getSchema`。一部だけを調べる指定（`limit`）では、調べる要素だけを読みます。
 - `DryRunQuery`（`execute_dry_run`、`executeDryRun`）。ディスクには何も書きません。Python版では、他のクエリも待たせません。

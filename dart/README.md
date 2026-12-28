@@ -10,11 +10,12 @@ applications on Windows.
 - Reading, writing and searching are done in another isolate, so the screen does not freeze.
 - A change is on the disk when the query returns a successful result.
 - The history is kept. You can restore any past point, or undo only one commit.
-  `HistoryQuery` and `UndoQuery` only exist in this version. With `delta_trace_db`, each server saves the queries by itself and can read the history from them.
-- The files are the same as those of the Python version (0.6.0). Either can open and continue a database made by the other.
-- No other database or native library is used.
+  `HistoryQuery` and `UndoQuery` are only available in this package, which keeps the history in the database.
+  With `delta_trace_db`, the history can be read from the executed queries if your application or server saves them.
+- The files are the same as those of the Python version. Either can open and continue a database made by the other.
+- No other database or native library is needed.
 
-Dart 3.8.1 or later and `delta_trace_db` 0.11.1 (below 0.12) are required. It was tested on Windows and Linux.
+Dart 3.8.1 or later and `delta_trace_db` 0.11.2 (below 0.12) are required. It was tested on Windows and Linux.
 macOS, Android and iOS have not been tested. It does not work on the web.
 
 ```dart
@@ -31,9 +32,11 @@ final r = await db.executeQuery<Map<String, dynamic>>(
 `patch`, `upsert`, `searchText`, `getSchema`, `DryRunQuery`, warnings and the limits of the result work in the same way as in
 `delta_trace_db` 0.11.
 
-## Updating from 0.5.0
+## Updating from older versions
 
-The files are the same. `ExtraQuery`, `ExtraQueryResult` and the own `FieldUpdate` were removed, because `delta_trace_db` has them
+The files are the same. From 0.6.0, only `delta_trace_db` 0.11.2 or later is required.
+
+From 0.5.0, `ExtraQuery`, `ExtraQueryResult` and the `FieldUpdate` of this package were removed, because `delta_trace_db` has them
 now: use `RawQueryBuilder.patch(...).build()` and so on, and `QueryResult`. `patch`, `patchOne`, `upsert` and `searchText` need their own
 permissions. See [CHANGELOG.md](../CHANGELOG.md) (Japanese) for the fixed bugs.
 

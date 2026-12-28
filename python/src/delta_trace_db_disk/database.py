@@ -5,9 +5,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterator, List, Optional, Union
 
-from delta_trace_db import Cause, Collection, DeltaTraceDatabase, EnumQueryType, Permission, Query, QueryExecutionResult, \
-    QueryResult, TransactionQuery, TransactionQueryResult, UtilQuery
+from delta_trace_db import Cause, Collection, DeltaTraceDatabase, DryRunQuery, DryRunResult, EnumQueryType, Permission, \
+    Query, QueryExecutionResult, QueryResult, TransactionQuery, TransactionQueryResult, UtilQuery
 from delta_trace_db.query.nodes.query_node import QueryNode
+from delta_trace_db.query.util_warning import UtilWarning
 
 from delta_trace_db_disk import _history, _query as qr
 from delta_trace_db_disk._engine import Engine
@@ -15,8 +16,7 @@ from delta_trace_db_disk._files import replace_file, sync_fd
 from delta_trace_db_disk._format import decode_item, encode_json, encode_value
 from delta_trace_db_disk._state import scan
 from delta_trace_db_disk.errors import DiskDatabaseError
-from delta_trace_db_disk.queries import EnumExtraQueryType, ExtraQuery, ExtraQueryResult, HistoryQuery, HistoryResult, \
-    UndoQuery, UndoResult, query_from_dict
+from delta_trace_db_disk.queries import HistoryQuery, HistoryResult, UndoQuery, UndoResult
 
 _logger = logging.getLogger(__name__)
 _COMPACTION = ("process", "thread", "manual")
@@ -26,18 +26,6 @@ def _may(permissions: Dict[str, Permission], name: str, what: str) -> bool:
     """what（search、add、update、delete、removeCollection）ができるか。"""
     p = permissions.get(name)
     return p is not None and (EnumQueryType[what] in p.allows or what == "search" and EnumQueryType.searchOne in p.allows)
-
-
-def _check_extra(q: ExtraQuery, permissions: Optional[Dict[str, Permission]]) -> bool:
-    """追加した種類のクエリの権限。新しい権限は作らず、同じことができる既存の権限で確かめる。"""
-    if permissions is None:
-        return True
-    if q.type is EnumExtraQueryType.searchText:
-        return q.target in permissions and EnumQueryType.search in permissions[q.target].allows
-    if q.type is EnumExtraQueryType.patchOne:
-        return _may(permissions, q.target, "update") or _may(permissions, q.target, "updateOne")
-    return _may(permissions, q.target, "update") and (
-        q.type is EnumExtraQueryType.patch or _may(permissions, q.target, "add"))
 
 
 @dataclass(frozen=True)
@@ -189,7 +177,7 @@ class DeltaTraceDiskDatabase:
         Parameters
         ----------
         query : Any
-            Query, ExtraQuery, TransactionQuery, HistoryQuery, UndoQuery, or Dict.
+            Query, TransactionQuery, DryRunQuery, HistoryQuery, UndoQuery, or Dict.
         collection_permissions: Optional[Dict[str, Permission]]
             Collection level operation permissions for the executing user.
             If this is None, everything is allowed.
@@ -199,16 +187,25 @@ class DeltaTraceDiskDatabase:
         Raises
         ------
         ValueError
-            Throws on ValueError if the query is unsupported type.
+            Throws on ValueError if the query is unsupported type, or if a Dict has a wrong or missing value
+            (QueryFormatError).
         DiskDatabaseError
             If the files cannot be read or written.
         """
         if isinstance(query, dict):
             name = query.get("className")
             if name == "Query":
-                query = query_from_dict(query)
+                q = Query.from_dict(query)
+                # DBの変更後に例外が出ないよう、警告は実行前に作る
+                warnings = UtilWarning.unknown_keys(query, Query("", q.type).to_dict()) if q.with_warnings else []
+                r = self.execute_query(q, collection_permissions)
+                if warnings:
+                    r.warnings = warnings + (r.warnings or [])
+                return r
             elif name == "TransactionQuery":
-                query = TransactionQuery([query_from_dict(i) for i in query["queries"]])
+                query = TransactionQuery.from_dict(query)
+            elif name == "DryRunQuery":
+                query = DryRunQuery.from_dict(query)
             elif name == "HistoryQuery":
                 query = HistoryQuery.from_dict(query)
             elif name == "UndoQuery":
@@ -219,6 +216,8 @@ class DeltaTraceDiskDatabase:
             return self.execute_query(query, collection_permissions)
         if isinstance(query, TransactionQuery):
             return self.execute_transaction_query(query, collection_permissions)
+        if isinstance(query, DryRunQuery):
+            return self.execute_dry_run(query, collection_permissions)
         if isinstance(query, HistoryQuery):
             return self.search_history(query, collection_permissions, allow_history)
         if isinstance(query, UndoQuery):
@@ -252,7 +251,7 @@ class DeltaTraceDiskDatabase:
 
         def write(tx):
             r = self._run(tx, q, collection_permissions, changed)
-            return r, {"q": qr.slim(q)} if r.is_success else None
+            return r, {"q": self._slim(q)} if r.is_success else None
 
         try:
             r = self._e.write(write)
@@ -286,60 +285,130 @@ class DeltaTraceDiskDatabase:
         DiskDatabaseError
             If the files cannot be read or written.
         """
-        if any(i.type in qr.NOT_IN_TRANSACTION for i in q.queries):
-            return TransactionQueryResult(False, [], "The query contains a type that is not permitted to be executed "
-                                                     "within a transaction.")
         changed: List[str] = []
-        failed = TransactionQueryResult(False, [], "Transaction failed")
-
-        def run(view, mark=None):
-            results = []
-            for k, i in enumerate(q.queries):
-                if mark is not None and i.type not in qr.READ:
-                    mark(k)
-                results.append(self._run(view, i, collection_permissions, changed))
-                if not results[-1].is_success:
-                    _logger.error("execute_transaction_query: Transaction failed")
-                    return failed
-            return TransactionQueryResult(True, results)
-
-        if all(i.type in qr.READ for i in q.queries):
-            return run(self._snapshot(q.queries))
+        if not any(i.type in qr.NOT_IN_TRANSACTION for i in q.queries) and all(i.type in qr.READ for i in q.queries):
+            return self._transaction(self._snapshot(q.queries), q, collection_permissions, changed)
 
         def write(tx):
-            # 何番目のクエリの変更かを記録し、履歴からクエリを組み立て直せるようにする
-            r = run(tx, lambda k: tx.do("q", k))
+            r = self._transaction(tx, q, collection_permissions, changed)
             if not r.is_success or all(op[0] == "q" for op in tx.ops) and not tx.cols:
                 return r, None
-            return r, {"q": {"className": TransactionQuery.className, "version": TransactionQuery.version,
-                             "queries": [qr.slim(i) for i in q.queries]}}
+            return r, {"q": self._slim(q)}
 
         try:
             r = self._e.write(write)
         except (ValueError, TypeError):
             _logger.error("execute_transaction_query: Transaction failed", exc_info=True)
-            return failed
+            return TransactionQueryResult(False, [], "Transaction failed")
         if r.is_success:
             self._notify(changed)
         return r
 
+    def _transaction(self, view, q: TransactionQuery, permissions, changed: List[str]) -> TransactionQueryResult:
+        if any(i.type in qr.NOT_IN_TRANSACTION for i in q.queries):
+            return TransactionQueryResult(False, [], "The query contains a type that is not permitted to be executed "
+                                                     "within a transaction.")
+        results = []
+        for k, i in enumerate(q.queries):
+            if i.type not in qr.READ:
+                view.do("q", k)  # 何番目のクエリの変更かを記録し、履歴からクエリを組み立て直せるようにする
+            results.append(self._run(view, i, permissions, changed))
+            if not results[-1].is_success:
+                _logger.error("execute_transaction_query: Transaction failed")
+                return TransactionQueryResult(False, [], "Transaction failed")
+        return TransactionQueryResult(True, results)
+
+    @staticmethod
+    def _slim(q: Union[Query, TransactionQuery]) -> Dict[str, Any]:
+        """ログに残す形。"""
+        if isinstance(q, Query):
+            return qr.slim(q)
+        return {"className": TransactionQuery.className, "version": TransactionQuery.version,
+                "queries": [qr.slim(i) for i in q.queries]}
+
+    def execute_dry_run(self, q: DryRunQuery, collection_permissions: Optional[
+            Dict[str, Permission]] = None) -> DryRunResult:
+        """
+        (en) Returns what the query would change, without changing the database.
+        The result is the same as that of the real execution. Listeners are not called, serial numbers
+        are not consumed, nothing is written to the disk, and other queries are not blocked.
+        The same permissions as for the real execution are required.
+        The changed items are returned only if the user can search the collection.
+        A HistoryQuery or an UndoQuery cannot be checked.
+
+        (ja) データベースを変えずに、クエリで何が変わるかを返します。
+        結果は、本当に実行した場合と同じです。リスナーは呼ばれず、連番も進まず、ディスクにも書かず、
+        他のクエリも待たせません。必要な権限は、本当に実行する場合と同じです。
+        変わる要素は、利用者がコレクションを検索できる場合だけ返します。
+        HistoryQuery と UndoQuery は、試し実行できません。
+
+        Parameters
+        ----------
+        q : DryRunQuery
+            The query to check.
+        collection_permissions : Optional[Dict[str, Permission]]
+            Collection level operation permissions for the executing user.
+            If this is None, everything is allowed.
+
+        Raises
+        ------
+        DiskDatabaseError
+            If the files cannot be read.
+        """
+        multi = isinstance(q.query, TransactionQuery)
+        tx = self._e.fork().begin()
+        r = (self._transaction if multi else self._run)(tx, q.query, collection_permissions, [])
+        if r.is_success and tx.ops:
+            try:
+                encode_json(self._slim(q.query))
+            except (ValueError, TypeError):  # 本当に実行しても、ログに書けずに失敗する
+                r = TransactionQueryResult(False, [], "Transaction failed") if multi else self._error(
+                    q.query, "execute_query ArgumentError")
+        changes = []
+        for name in qr.touched_names(q.query.queries if multi else [q.query]) if r.is_success else ():
+            can_read = collection_permissions is None or UtilQuery.can_read(name, collection_permissions)
+            d = qr.difference(tx, name, q.example_limit if can_read else 0)
+            if d is not None:
+                changes.append(d)
+        return DryRunResult(r, changes)
+
     def _snapshot(self, queries: List[Query]) -> qr.Snapshot:
-        names = [n for q in queries for n in (q.target, *(j.collection for j in q.joins or ()))]
-        return qr.Snapshot(self._e.snapshot(names))
+        every = any(q.type is EnumQueryType.getSchema and q.target == "*" for q in queries)
+        cols = self._e.snapshot(None if every else [
+            n for q in queries for n in (q.target, *(j.collection for j in q.joins or ()))])
+        return qr.Snapshot(cols, list(cols if every else self._e.state.cols))
 
     @staticmethod
     def _error(q: Query, message: str) -> QueryResult:
         _logger.error(message, exc_info=True)
-        return (ExtraQueryResult if isinstance(q, ExtraQuery) else QueryResult)(False, q.target, q.type, [], -1, 0, 0, message)
+        return QueryResult(False, q.target, q.type, [], -1, 0, 0,
+                           UtilQuery.missing_parameter(q) or UtilQuery.wrong_kind(q) or message)
 
     def _run(self, view, q: Query, permissions, changed: List[str]) -> QueryResult:
+        warnings: List[Dict[str, Any]] = []
+        if q.with_warnings:  # 更新で項目が増えたり、削除で無くなったりする前に調べる
+            try:
+                if UtilQuery.check_permissions(q=q, collection_permissions=permissions):
+                    warnings = qr.warnings(view, q, permissions)
+                else:
+                    warnings = UtilWarning.not_permitted(q, permissions or {})
+            except (DiskDatabaseError, OSError, MemoryError):
+                raise
+            except Exception:
+                _logger.error("execute_query: Checking for warnings failed", exc_info=True)
+        r = self._run_one(view, q, permissions, changed)
+        if r.is_truncated and not r.result:
+            warnings.append({"code": "resultTooLarge", "where": "maxResultBytes", "name": "maxResultBytes",
+                             "message": "Even the first item is larger than maxResultBytes. "
+                                        "Select fields with resultFields, or use a larger value."})
+        r.warnings = warnings or None
+        return r
+
+    def _run_one(self, view, q: Query, permissions, changed: List[str]) -> QueryResult:
         try:
-            extra = isinstance(q, ExtraQuery)
-            if not (_check_extra(q, permissions) if extra else
-                    UtilQuery.check_permissions(q=q, collection_permissions=permissions)):
-                return (ExtraQueryResult if extra else QueryResult)(False, q.target, q.type, [], -1, 0, 0,
-                                                                    "Operation not permitted.")
-            return qr.run(view, q, changed)
+            if not UtilQuery.check_permissions(q=q, collection_permissions=permissions):
+                return QueryResult(False, q.target, q.type, [], -1, 0, 0, "Operation not permitted.")
+            return qr.run(view, q, changed, permissions)
         except (DiskDatabaseError, OSError, MemoryError):  # 保存に関する問題は、クエリの失敗と区別する
             raise
         except ValueError:
@@ -667,7 +736,7 @@ class DeltaTraceDiskDatabase:
         if d.get("addData") == "$rows":
             d["addData"] = rows
             d["type"] = {"addCsv": "add", "clearAddCsv": "clearAdd"}.get(d["type"], d["type"])
-        return query_from_dict(d)
+        return Query.from_dict(d)
 
     def search_history(self, q: HistoryQuery, collection_permissions: Optional[Dict[str, Permission]] = None,
                        allow_history: bool = False) -> HistoryResult:

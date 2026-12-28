@@ -39,7 +39,7 @@ def data(db, target="c"):
 
 
 def patch(db, node, *ups, **k):
-    r = db.execute_query(ExtraQuery.patch("c", node, list(ups), **k))
+    r = db.execute_query(B.patch("c", node, list(ups), **k).build())
     return r
 
 
@@ -54,7 +54,7 @@ def test_patch_changes_only_what_it_names(db):
     assert r.result == data(db)[:1] == [{"id": 0, "o": {"x": 1, "y": {"z": [1]}}, "l": [2, 3, 3, 4, True], "n": 2.5,
                                          "new": {"list": ["a"], "count": 2}}]
     assert data(db)[1] == {"id": 1, "n": 5}
-    assert ExtraQueryResult.from_dict(json.loads(json.dumps(r.to_dict()))).to_dict() == r.to_dict()
+    assert QueryResult.from_dict(json.loads(json.dumps(r.to_dict()))).to_dict() == r.to_dict()
 
 
 @pytest.mark.parametrize("update,why", [
@@ -73,11 +73,11 @@ def test_a_patch_that_cannot_be_applied_changes_nothing(db, update, why):
 
 
 @pytest.mark.parametrize("src,why", [
-    ({"type": "append_", "field": "a", "value": 1}, '"values" (a list) is required'),
+    ({"type": "append_", "field": "a", "value": 1}, '"values" is required. Rename "value" to it.'),
     ({"type": "append_", "field": "a", "values": "x"}, '"values" (a list) is required'),
     ({"type": "set_", "field": "a"}, '"value" is required'),
     ({"type": "increment_", "field": "a", "value": "1"}, "a number"),
-    ({"type": "push", "field": "a"}, "must be one of set_"),
+    ({"type": "push", "field": "a"}, "Use one of"),
     ({"type": "set_", "field": "a..b", "value": 1}, "must be a field name"),
 ])
 def test_field_update_explains_a_mistake(src, why):
@@ -88,8 +88,8 @@ def test_field_update_explains_a_mistake(src, why):
 
 def test_patch_works_as_an_optimistic_lock(db):
     add(db, {"rev": 1, "v": "a"})
-    q = lambda v: ExtraQuery.patch_one("c", AndNode([FieldEquals("id", 0), FieldEquals("rev", 1)]), [
-        FieldUpdate(F.set_, "v", v), FieldUpdate(F.increment_, "rev", 1)])
+    q = lambda v: B.patch_one("c", AndNode([FieldEquals("id", 0), FieldEquals("rev", 1)]), [
+        FieldUpdate(F.set_, "v", v), FieldUpdate(F.increment_, "rev", 1)]).build()
     assert db.execute_query(q("x")).is_success and not db.execute_query(q("y")).is_success
     assert data(db) == [{"id": 0, "rev": 2, "v": "x"}]
 
@@ -105,12 +105,12 @@ def test_the_values_of_a_query_are_copied(db):
 
 def test_extra_queries_in_a_transaction_and_in_json(db):
     add(db, {"n": 1})
-    q = TransactionQuery([ExtraQuery.patch("c", FieldEquals("id", 0), [FieldUpdate(F.increment_, "n", 1)]),
-                          ExtraQuery.upsert("d", [{"k": 1}], ["k"], cause=cause("トランザクション")),
-                          ExtraQuery.search_text("d", "x")])
+    q = TransactionQuery([B.patch("c", FieldEquals("id", 0), [FieldUpdate(F.increment_, "n", 1)]).build(),
+                          B.upsert("d", [{"k": 1}], ["k"], cause=cause("トランザクション")).build(),
+                          B.search_text("d", "x").build()])
     assert db.execute_query_object(json.loads(json.dumps(q.to_dict()))).is_success
     assert data(db) == [{"id": 0, "n": 2}] and data(db, "d") == [{"k": 1}]
-    bad = TransactionQuery([q.queries[0], ExtraQuery.patch("d", FieldEquals("k", 1), [FieldUpdate(F.append_, "k", values=[])])])
+    bad = TransactionQuery([q.queries[0], B.patch("d", FieldEquals("k", 1), [FieldUpdate(F.append_, "k", values=[])]).build()])
     assert not db.execute_query_object(bad).is_success and data(db) == [{"id": 0, "n": 2}]
     h = list(db.history())[-1]
     assert [i.to_dict() for i in h.query.queries][0]["updates"] == q.to_dict()["queries"][0]["updates"]
@@ -121,7 +121,7 @@ def test_extra_queries_in_a_transaction_and_in_json(db):
 
 def test_the_history_can_be_executed_again(db, tmp_path):
     add(db, {"k": "a", "l": []})
-    db.execute_query(ExtraQuery.upsert("c", [{"id": 9, "k": "a", "x": 1}, {"id": 9, "k": "b"}], ["k"], serial_key="id"))
+    db.execute_query(B.upsert("c", [{"id": 9, "k": "a", "x": 1}, {"id": 9, "k": "b"}], ["k"], serial_key="id").build())
     patch(db, FieldEquals("k", "a"), FieldUpdate(F.append_, "l", values=[1]))
     with DeltaTraceDiskDatabase(tmp_path / "again") as e:
         for h in db.history():
@@ -131,7 +131,7 @@ def test_the_history_can_be_executed_again(db, tmp_path):
 
 # ---------------------------------------------------------------- upsert
 def test_upsert(db):
-    u = lambda items, keys, **k: db.execute_query(ExtraQuery.upsert("c", items, keys, serial_key="id", return_data=True, **k))
+    u = lambda items, keys, **k: db.execute_query(B.upsert("c", items, keys, serial_key="id", return_data=True, **k).build())
     r = u([{"id": -1, "k": "a", "v": 1}, {"id": -1, "k": "b", "v": 1}, {"id": -1, "k": "a", "w": 2}], ["k"])
     assert (r.update_count, r.hit_count, r.db_length) == (2, 0, 2)
     assert r.result == data(db) == [{"id": 0, "k": "a", "v": 1, "w": 2}, {"id": 1, "k": "b", "v": 1}]
@@ -148,12 +148,12 @@ def test_upsert(db):
     r = u([{"id": -1, "k": "a"}], ["k"])
     assert not r.is_success and "Two or more items" in r.error_message and db.commit_id == commit + 1
     with pytest.raises(ValueError):
-        ExtraQuery.upsert("c", [{"k": 1}], [])
+        B.upsert("c", [{"k": 1}], []).build()
 
 
 # ---------------------------------------------------------------- searchText
 def find(db, text, **k):
-    r = db.execute_query(ExtraQuery.search_text("c", text, **k))
+    r = db.execute_query(B.search_text("c", text, **k).build())
     assert r.is_success, r.error_message
     return [(d["id"], s) for d, s in zip(r.result, r.scores)]
 
@@ -171,8 +171,8 @@ def test_search_text_in_japanese_and_english(db):
     assert ids("設計", query_node=FieldEquals("id", 0)) == [0]
     assert ids("設計", sort_obj=SingleSort("id"), limit=1) == [0] and ids("設計", offset=1, limit=1) == [0]
     assert ids("どこにも無い言葉") == [] and ids("関係な") == [5]
-    assert not db.execute_query(ExtraQuery.search_text("c", "、。")).is_success
-    r = db.execute_query(ExtraQuery.search_text("none", "x"))
+    assert not db.execute_query(B.search_text("c", "、。").build()).is_success
+    r = db.execute_query(B.search_text("none", "x").build())
     assert r.is_success and r.to_dict()["scores"] == []
 
 
@@ -380,14 +380,14 @@ def test_permissions_of_the_extra_queries(db):
     P = lambda *t: {"c": Permission(list(t))}
     ok = lambda q, *t, h=False: db.execute_query_object(q, P(*t), allow_history=h).is_success
     up = [FieldUpdate(F.set_, "v", 1)]
-    q = ExtraQuery.patch("c", FieldEquals("k", 1), up)
-    assert ok(q, T.update) and not ok(q, T.updateOne) and not ok(q, T.search)
-    q = ExtraQuery.patch_one("c", FieldEquals("k", 1), up)
-    assert ok(q, T.update) and ok(q, T.updateOne) and not ok(q, T.add)
-    q = ExtraQuery.upsert("c", [{"k": 1}], ["k"])
-    assert ok(q, T.update, T.add) and not ok(q, T.update) and not ok(q, T.add)
-    q = ExtraQuery.search_text("c", "x")
-    assert ok(q, T.search) and not ok(q, T.searchOne, T.getAll)
+    q = B.patch("c", FieldEquals("k", 1), up).build()
+    assert ok(q, T.patch) and not ok(q, T.update, T.updateOne, T.patchOne)
+    q = B.patch_one("c", FieldEquals("k", 1), up).build()
+    assert ok(q, T.patchOne) and not ok(q, T.update, T.updateOne, T.patch)
+    q = B.upsert("c", [{"k": 1}], ["k"]).build()
+    assert ok(q, T.upsert) and not ok(q, T.update, T.add)
+    q = B.search_text("c", "x").build()
+    assert ok(q, T.searchText) and not ok(q, T.search, T.searchOne, T.getAll)
     q = HistoryQuery("c")
     assert ok(q, T.search, h=True) and not ok(q, T.search) and not ok(q, T.update, h=True)
     assert not ok(HistoryQuery(), T.search, h=True)  # 全てのコレクションの履歴は見せない
@@ -451,7 +451,7 @@ def test_a_large_item_is_rewritten_when_the_changes_grow(tmp_path):
 
 def test_undo_of_an_append_keeps_what_was_appended_later(db):
     add(db, {"l": [1]}, {"n": None})
-    a = db.execute_query(ExtraQuery.patch("c", FieldGreaterThanOrEqual("id", 0), [FieldUpdate(F.append_, "l", values=[2, 3])])) and db.commit_id
+    a = db.execute_query(B.patch("c", FieldGreaterThanOrEqual("id", 0), [FieldUpdate(F.append_, "l", values=[2, 3])]).build()) and db.commit_id
     patch(db, FieldGreaterThanOrEqual("id", 0), FieldUpdate(F.append_, "l", values=[4]))
     b = db.commit_id
     assert db.undo(UndoQuery(a)).is_success
@@ -494,11 +494,11 @@ def test_history_is_the_same_without_the_index_of_the_log(tmp_path):
 
 def test_loose_search_ignores_okurigana_and_long_vowels(db):
     add(db, {"t": "取り消しの手順"}, {"t": "予約の取消"}, {"t": "打合せの記録"}, {"t": "サーバの設定"}, {"t": "消しゴム"}, {"t": "無関係"})
-    find = lambda s: [d["id"] for d in db.execute_query(ExtraQuery.search_text("c", s)).result]
+    find = lambda s: [d["id"] for d in db.execute_query(B.search_text("c", s).build()).result]
     assert find("取消") == [1, 0] and find("取り消し")[:2] == [0, 1] and find("打ち合わせ")[0] == 2 and find("サーバー") == [3]
-    r = db.execute_query(ExtraQuery.search_text("c", "undo|取消|キャンセル"))
+    r = db.execute_query(B.search_text("c", "undo|取消|キャンセル").build())
     assert [d["id"] for d in r.result] == [1, 0] and r.scores == [1.0, 0.9]
-    db.execute_query(ExtraQuery.patch("c", FieldEquals("id", 5), [FieldUpdate(F.set_, "x", 1)], cause=cause("undo を直した")))
+    db.execute_query(B.patch("c", FieldEquals("id", 5), [FieldUpdate(F.set_, "x", 1)], cause=cause("undo を直した")).build())
     assert len(db.search_history(HistoryQuery(text="取消|undo")).commits) == 1
     assert not db.search_history(HistoryQuery(text="取消|redo")).commits
 
@@ -525,7 +525,7 @@ def test_blocks_without_the_words_are_skipped(tmp_path):
     with DeltaTraceDiskDatabase(path, compaction="manual") as db:
         add(db, *[{"t": f"記録 {i}" + ("量子" if i == 2500 else "")} for i in range(5000)])
         db.compact()
-        q = lambda s="量子", **k: db.execute_query(ExtraQuery.search_text("c", s, **k))
+        q = lambda s="量子", **k: db.execute_query(B.search_text("c", s, **k).build())
         first = q()
         assert [d["id"] for d in first.result] == [2500] and list(path.glob("*.dtt"))
         patch(db, FieldEquals("id", 10), FieldUpdate(F.set_, "t", "量子"))  # 飛ばす塊の中の、後からの変更
@@ -545,7 +545,7 @@ def test_a_damaged_sidecar_does_not_change_the_results(tmp_path):
     """.dtx と .dtt のどのビットが反転しても、見つけて捨てる。"""
     r, path, copy = random.Random(3), tmp_path / "db", tmp_path / "copy"
     answers = lambda d: [d.search_history(HistoryQuery("c", item_node=FieldEquals("id", 3), with_changes=True)).to_dict(),
-                         [d.execute_query(ExtraQuery.search_text("c", s)).to_dict() for s in ("量子", "無い")]]
+                         [d.execute_query(B.search_text("c", s).build()).to_dict() for s in ("量子", "無い")]]
     with DeltaTraceDiskDatabase(path, compaction="manual", sync=False) as db:
         add(db, *[{"t": f"記録 {i}" + ("量子" if i == 1500 else ""), "n": 0} for i in range(2000)])
         for i in range(60):

@@ -203,6 +203,19 @@ class Engine:
                     c.layers[-1].shared = True
         return out
 
+    def fork(self) -> State:
+        """今の状態の写し。変えても、データベースには影響しない。"""
+        self.check_open()
+        s = State()
+        with self._lock:
+            now = self.state
+            s.cols = {n: c.copy() for n, c in now.cols.items()}
+            for c in s.cols.values():
+                if c.layers:
+                    c.layers[-1].shared = True
+            s.indexes, s.next_cid, s.commit_id, s.at, s.format = now.indexes, now.next_cid, now.commit_id, now.at, now.format
+        return s
+
     # ------------------------------------------------------------ 書き込み
     def write(self, run: Callable[[Tx], Tuple[Any, Optional[Dict[str, Any]]]]):
         """

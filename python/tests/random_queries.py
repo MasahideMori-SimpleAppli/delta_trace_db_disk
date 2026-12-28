@@ -126,8 +126,53 @@ def skip_keys(r):
     return r.choice([["a"], ["b"], ["a", "s"], ["o.y.z"], ["o"], ["o.x", "b"], ["id"], ["zz"], ["a", "zz"], []])
 
 
+NAMES = FIELDS + ["ab", "c", "o", "sx", "o.x.y", "ID", "s2"]
+WORDS = ["森", "abc", "ab a", "取消", "取り消し", "サーバー|森", "取消|x サーバ", "true 1", "、。", "", "10.50|無い", "a|b|", "2025-01"]
+
+
+def update(r):
+    t = r.choice(list(EnumFieldUpdateType))
+    f = r.choice(["a", "b", "s", "o.x", "o.y.z", "o.n", "l", "o.l", "n.m.k"])
+    if t.name in ("append_", "appendUnique_", "removeValues_"):
+        return FieldUpdate(t, r.choice(["l", "o.l", "b", f]), values=[val(r) for _ in range(r.randrange(3))])
+    if t.name == "increment_":
+        return FieldUpdate(t, r.choice(["a", "o.y.z", "c", f]), r.choice([1, -2, 0.5, 2 ** 62]))
+    return FieldUpdate(t, f, None if t.name == "remove_" else val(r))
+
+
 def query(r, prev):
-    t = r.choice(["c1", "c2", "c3"])
+    """クエリに、0.11 で加わった指定を、時々加える。"""
+    q = _query_of(r, prev)
+    if r.random() < .3:
+        q.with_warnings = True
+    if r.random() < .15:
+        q.result_fields = r.sample(NAMES, r.randrange(1, 4))
+    if r.random() < .15:
+        q.max_result_bytes = r.choice([0, 2, 30, 60, 100, 200, 500, 5000])
+    return q
+
+
+def new_query(r, t):
+    """0.11 で加わった種類。"""
+    m, rd, k = r.random() < .5, r.random() < .5, r.randrange(10)
+    n = FieldEquals("a", r.randrange(6)) if r.random() < .5 else node(r)
+    if k < 4:
+        return r.choice([B.patch, B.patch_one])(t, n, [update(r) for _ in range(r.randrange(1, 4))], return_data=rd,
+                                                must_affect_at_least_one=m).build()
+    if k < 6:
+        return B.upsert(t, [item(r) for _ in range(r.randrange(0, 5))],
+                        r.choice([["a"], ["s"], ["a", "s"], ["b"], ["o.y.z"], ["o"], ["id"], ["zz"]]),
+                        serial_key=r.choice(["id", "id", None, "zz"]), return_data=rd, must_affect_at_least_one=m).build()
+    if k < 9:
+        return B.search_text(t, r.choice(WORDS), r.choice([None, ["s"], ["b", "s"], ["o"]]), n if m else None,
+                             sort(r) if rd else None, r.choice([None, 0, 1, 5, -1]), r.choice([None, 0, 1, 3, -1])).build()
+    return B.get_schema(r.choice(["*", t]), limit=r.choice([None, None, 0, 1, 2, 5, -1])).build()
+
+
+def _query_of(r, prev):
+    t = r.choice(["c1", "c2", "c3"] if r.random() < .97 else ["c11", "cc", "zz"])
+    if r.random() < .2:
+        return new_query(r, t)
     m, rd, k = r.random() < .5, r.random() < .5, r.randrange(20)
     one_of = lambda *fs: r.choice(fs)().build()
     if k < 4:
@@ -233,13 +278,21 @@ def one_sequence(seed: int, root: str, count: collections.Counter, steps: int = 
         before = m.to_dict()
         allow = None
         if r.random() < .1:
-            allow = {c: Permission(r.sample(list(T), 14)) for c in ("c1", "c2", "c3", "c4", "m1") if r.random() < .9}
+            allow = {c: Permission(r.sample(list(T), 18)) for c in ("c1", "c2", "c3", "c4", "m1") if r.random() < .9}
         calls = [], []
         for c in m.raw:  # インメモリ版の登録は空のコレクションを作るので、今あるものにだけ登録する
             for db, out in zip((m, d), calls):
                 db.add_listener(c, lambda out=out, c=c: out.append(c), name="test")
-        a = m.execute_query_object(q.clone(), allow).to_dict()
         was = d.commit_id
+        if r.random() < .3:
+            dry = DryRunQuery(q.clone(), r.choice([0, 1, 3, 100]))
+            a = m.execute_query_object(dry, allow).to_dict()
+            b = d.execute_query_object(dry, allow).to_dict()
+            count["dry runs"] += 1
+            count["dry runs with changes"] += bool(a["changes"])
+            check(json.dumps(a) == json.dumps(b), "dry run", step, dry.to_dict(), a, b)
+            check(d.commit_id == was and content(d.to_dict()) == content(before), "changed by a dry run")
+        a = m.execute_query_object(q.clone(), allow).to_dict()
         b = d.execute_query_object(q.clone(), allow).to_dict()
         for c in before["collections"]:
             d.remove_listener(c, None, name="test")

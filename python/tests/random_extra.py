@@ -1,14 +1,13 @@
 # coding: utf-8
 """
-delta_trace_db に無い機能（patch、upsert、searchText、履歴の検索、取り消し）を、単純な実装と比べる。
+patch、upsert、searchText と、ディスク版だけの機能（履歴の検索、取り消し）を、単純な手本と比べる。
 
-インメモリ版に、確定ごとの全ての中身を持つだけの単純な手本を足し、同じランダムな操作を流して、
+インメモリ版に、確定ごとの全ての中身を持つだけの手本を足し、同じランダムな操作を流して、
 結果、中身、過去への復元、整理や開き直しの後の動作が同じであることを確かめる。
 
     python tests/random_extra.py <最初の種> <秒数>
 """
 import collections
-import functools
 import json
 import logging
 import os
@@ -20,19 +19,18 @@ import time
 
 from delta_trace_db import *
 from delta_trace_db.db.util_non_finite import UtilNonFinite
-from delta_trace_db.query.util_compare import UtilCompare
-from delta_trace_db.query.util_field import UtilField
 
 import random_queries as rq
 from delta_trace_db_disk import *
-from delta_trace_db_disk import _history, _text
+from delta_trace_db_disk import _history
 from random_queries import B, content, node, small_sizes, val
 
 F = EnumFieldUpdateType
 WHOLE = {"clear", "clearAdd", "clearAddCsv", "removeCollection", "renameField", "conformToTemplate", "merge",
          "copyCollection", "import_dict"}
 KEEP = {"update", "updateOne", "renameField", "conformToTemplate", "mask", "patch", "patchOne"}
-NAMES = ["c1", "c2", "c3", "c4", "c5", "m1", "m2"]
+READS = {"search", "searchOne", "getAll", "getKeys", "getSchema", "count", "aggregate", "searchText"}
+NAMES = ["c1", "c2", "c3", "c4", "c5", "m1", "m2", "c11", "cc", "zz"]
 WORDS = ["森", "abc", "ab", "a", "x", "true", "2025-01", "Ａ", "森 abc", "1", "ア", "zz", "取消", "取り消し", "サーバー", "abc|森", "取消|x サーバ",
          "取り消しの森", "10.50|無い"]
 rq_decode = UtilNonFinite.decode_map
@@ -62,80 +60,17 @@ def extra(r, k):
     t, rd, m = r.choice(["c1", "c2", "c3"]), r.random() < .5, r.random() < .5
     x = r.random()
     if x < .5:
-        make = r.choice([ExtraQuery.patch, ExtraQuery.patch_one])
+        make = r.choice([B.patch, B.patch_one])
         n = FieldEquals("a", r.randrange(6)) if r.random() < .6 else node(r)
         return make(t, n, [update(r) for _ in range(r.randrange(1, 4))], return_data=rd, must_affect_at_least_one=m,
-                    cause=cause(r, k))
+                    cause=cause(r, k)).build()
     if x < .8:
         items = [rq.item(r) for _ in range(r.randrange(1, 5))]
-        return ExtraQuery.upsert(t, items, r.choice([["a"], ["s"], ["a", "s"], ["b"], ["o.y.z"], ["o"]]),
-                                 serial_key=r.choice(["id", "id", None]), return_data=rd, cause=cause(r, k))
-    return ExtraQuery.search_text(t, r.choice(WORDS), r.choice([None, ["s"], ["b", "s"], ["o"]]),
+        return B.upsert(t, items, r.choice([["a"], ["s"], ["a", "s"], ["b"], ["o.y.z"], ["o"]]),
+                                 serial_key=r.choice(["id", "id", None]), return_data=rd, cause=cause(r, k)).build()
+    return B.search_text(t, r.choice(WORDS), r.choice([None, ["s"], ["b", "s"], ["o"]]),
                                   node(r) if r.random() < .3 else None, rq.sort(r) if r.random() < .3 else None,
-                                  r.choice([None, 0, 1, 5]), r.choice([None, 0, 1, 3]))
-
-
-class Fail(Exception):
-    pass
-
-
-def change(d, path, f):
-    """入れ子の項目を、f(今の値) の結果に置き換えた新しい辞書を返す。f が ... を返したら、項目を無くす。"""
-    k, rest = path[0], path[1:]
-    if rest:
-        old = d.get(k)
-        if old is None:
-            old = {}
-            if f(None) is ...:
-                return d
-        if not isinstance(old, dict):
-            raise Fail
-        new = change(old, rest, f)
-    else:
-        new = f(d.get(k))
-        if new is ...:
-            return {a: b for a, b in d.items() if a != k}
-    return {**d, k: new}
-
-
-def patched(d, ups):
-    def number(v, x):
-        if v is None:
-            v = 0
-        if isinstance(v, bool) or not isinstance(v, (int, float)):
-            raise Fail
-        v += x
-        if isinstance(v, int) and abs(v) >= 2 ** 63 and v != -2 ** 63:
-            raise Fail
-        return v
-
-    def lst(v):
-        if v is not None and not isinstance(v, list):
-            raise Fail
-        return v or []
-
-    def unique(v, xs):
-        for x in xs:
-            if not any(UtilCompare.equals(x, y) for y in v):
-                v = v + [x]
-        return v
-
-    for u in ups:
-        f = {F.set_: lambda v: u.value, F.remove_: lambda v: ..., F.increment_: lambda v: number(v, u.value),
-             F.append_: lambda v: lst(v) + u.values, F.appendUnique_: lambda v: unique(lst(v), u.values),
-             F.removeValues_: lambda v: ... if v is None else [
-                 x for x in lst(v) if not any(UtilCompare.equals(x, y) for y in u.values)]}[u.type]
-        # 無い項目から値を除くときは、何もしない。null の項目は null のまま
-        if u.type is F.removeValues_ and UtilField.get_nested_field_value(d, u.field) is None:
-            parent = u.field.rpartition(".")[0]
-            while parent:
-                v = UtilField.get_nested_field_value(d, parent)
-                if v is not None and not isinstance(v, dict):
-                    raise Fail
-                parent = parent.rpartition(".")[0]
-            continue
-        d = change(d, u.field.split("."), f)
-    return d
+                                  r.choice([None, 0, 1, 5]), r.choice([None, 0, 1, 3])).build()
 
 
 class Gen:
@@ -176,7 +111,7 @@ class Model:
         qs = q.queries if isinstance(q, TransactionQuery) else [q]
         assert len(qs) == 1
         t = qs[0].type.name
-        if t in ("search", "searchOne", "getAll", "getKeys", "count", "aggregate", "searchText"):
+        if t in READS:
             return
         cols = {n: d for n, d in self.m.to_dict()["collections"].items()}
         for n in [n for n in self.now if n not in cols]:
@@ -216,99 +151,7 @@ class Model:
 
     # ------------------------------------------------------------ クエリ
     def _run(self, q):
-        if not isinstance(q, ExtraQuery):
-            return self.m.execute_query_object(q).to_dict()
-        t = q.type.name
-        c = self.m.find_collection(q.target)
-        n = c.length if c is not None else 0
-
-        def result(ok, rows=(), updated=0, hit=0, scores=None):
-            d = QueryResult(ok, q.target, EnumQueryType.search, list(rows), n, updated, hit).to_dict()
-            d["type"] = t
-            if scores is not None:
-                d["scores"] = scores
-            return d
-
-        if t == "searchText":
-            if c is None:
-                return result(True, scores=[])
-            s = _text.TextSearch(q.text)
-            found = []
-            for d in c.raw:
-                if q.query_node is None or q.query_node.evaluate(d):
-                    out = []
-                    for v in d.values() if q.text_fields is None else [
-                            UtilField.get_nested_field_value(d, f) for f in q.text_fields]:
-                        _text.collect_text(v, out)
-                    doc = _text.normalize("\n".join(out))
-                    m = tuple(w.match(doc) for w in s.words)  # まとめて調べる処理や、塊の印は使わない
-                    s.count += 1
-                    if any(m):
-                        s.found.append((m, len(doc)))
-                        s.df = [n + (x >= 0.9) for n, x in zip(s.df, m)]
-                        found.append(d)
-            ranked = [(found[i], x) for i, x in s.ranked()]
-            if q.sort_obj is not None:
-                cmp = q.sort_obj.get_comparator()
-                try:
-                    sorted(ranked, key=functools.cmp_to_key(lambda a, b: cmp(a[0], b[0])))
-                except Exception:  # 比べられない型
-                    return result(False)
-                ranked = sorted(ranked, key=functools.cmp_to_key(lambda a, b: -1 if a[1] > b[1] else 1 if a[1] < b[1] else cmp(a[0], b[0])))
-            page = ranked[q.offset or 0:][:q.limit]
-            return result(True, [d for d, _ in page], 0, len(ranked), [x for _, x in page])
-        if t == "upsert":
-            if q.serial_key is not None and any(q.serial_key not in x for x in q.add_data):
-                return result(False)
-            get = lambda d: [UtilField.get_nested_field_value(d, k) for k in q.match_keys]
-            if any(v is None or not UtilCompare.equals(v, v) for x in q.add_data for v in get(x)):
-                return result(False)
-            same = lambda a, b: all(x is not None and UtilCompare.equals(x, y) for x, y in zip(get(a), get(b)))
-            if c is not None and any(sum(same(x, d) for d in c.raw) > 1 for x in q.add_data):
-                return result(False)
-            col = self.m.collection(q.target)
-            serial = col.get_serial_num()
-            done = []  # (キー, 行)
-            old = list(col.raw)
-            hits = fresh = 0
-            for x in q.add_data:
-                x = json_copy(x)
-                key = x
-                row = next((d for k, d in done if same(k, key)), None)
-                if row is None:
-                    row = next((d for d in old if same(d, x)), None)
-                    if row is not None:
-                        hits += 1
-                    else:
-                        fresh += 1
-                        if q.serial_key is not None:
-                            x[q.serial_key] = serial
-                            serial += 1
-                        col.raw.append(x)
-                        done.append((json_copy(key), x))
-                        continue
-                    done.append((json_copy(key), row))
-                for f, v in x.items():
-                    if f != q.serial_key:
-                        row[f] = v
-            data = col.to_dict()
-            data["serialNum"] = serial
-            self.m.collection_from_dict(q.target, data)
-            n = self.m.find_collection(q.target).length
-            return result(True, [json_copy(d) for _, d in done] if q.return_data else [], hits + fresh, hits)
-        # patch
-        hit = [i for i, d in enumerate(c.raw if c is not None else ()) if q.query_node.evaluate(d)]
-        if t == "patchOne":
-            hit = hit[:1]
-        try:
-            new = [patched(json_copy(c.raw[i]), json_copy_updates(q.updates)) for i in hit]
-        except Fail:
-            return result(False)
-        if not hit and q.must_affect_at_least_one:
-            return result(False)
-        for i, d in zip(hit, new):
-            c.raw[i] = json_copy(d)
-        return result(True, new if q.return_data else [], len(hit), len(hit))
+        return self.m.execute_query_object(q).to_dict()
 
     # ------------------------------------------------------------ 取り消し
     def undone(self):
@@ -388,14 +231,6 @@ class Model:
         return out, bad
 
 
-def json_copy(v):
-    return rq_decode(json.loads(js(v))) if isinstance(v, dict) else rq_decode({"v": json.loads(js({"v": v}))["v"]})["v"]
-
-
-def json_copy_updates(ups):
-    return [FieldUpdate.from_dict(json.loads(json.dumps(u.to_dict()))) for u in ups]
-
-
 def one_sequence(seed, root, count, steps=50):
     r = random.Random(seed)
     small_sizes(r)
@@ -441,7 +276,7 @@ def one_sequence(seed, root, count, steps=50):
                 m.load(want)
                 check(got.commit_id == d.commit_id == was + 1, "the commit of undo")
                 m.commit(d.commit_id, kinds, n, bad)
-                check(set(calls) == {o["target"] for o in got.changes}, "listeners of undo")
+                check(set(calls) == {o["target"] for o in got.changes}, "listeners of undo", calls, got.to_dict())
             else:
                 check(d.commit_id == was and not calls, "a failed undo made a commit")
         elif x < .60:
@@ -450,13 +285,11 @@ def one_sequence(seed, root, count, steps=50):
             b = d.execute_query_object(json.loads(json.dumps(q.to_dict()))).to_dict()
             count["extra " + q.type.name] += 1
             count["extra failed"] += not a["isSuccess"]
-            if not a["isSuccess"]:
-                check(not b["isSuccess"] and d.commit_id == was, "should fail", step, q.to_dict(), b)
-            else:
-                check(json.dumps(a) == json.dumps(b), "result", step, q.to_dict(), a, b)
+            check(json.dumps(a) == json.dumps(b), "result", step, q.to_dict(), a, b)
+            check(a["isSuccess"] or d.commit_id == was, "a failed query made a commit", step, q.to_dict())
         else:
             q = rq.query(r, [])
-            if q.type.name not in ("search", "getAll", "searchOne", "getKeys", "count", "aggregate"):
+            if q.type.name not in READS:
                 q.cause = cause(r, step)
             a = m.execute(q.clone())
             b = d.execute_query_object(q.clone()).to_dict()

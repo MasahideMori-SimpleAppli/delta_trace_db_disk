@@ -2,8 +2,9 @@
 """
 ゆるい検索（searchText）の、言葉の分け方と点の付け方。
 
-ディスクに関係しない純粋な処理だけを置く。delta_trace_db に同じ機能が入ったら、このファイルは不要になる。
-辞書や形態素解析は使わない。Dart でも同じ結果になるように、文字の変換は自前の表で行う。
+結果は、delta_trace_db の util_text と同じ。文字の変換と、言葉を見分ける式は、そのまま使う。
+ここにあるのは、言葉があり得ない塊を読まずに飛ばすこと、まとめて速く調べること、履歴を探すことのために、
+言葉ごとの情報を増やしたもの。
 """
 import heapq
 import math
@@ -11,40 +12,11 @@ import operator
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-_HALF = "ｦｧｨｩｪｫｬｭｮｯｰｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ"
-_FULL = "をぁぃぅぇぉゃゅょっーあいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわん"
-_VOICED = dict(zip("ウカキクケコサシスセソタチツテトハヒフヘホ", "ヴガギグゲゴザジズゼゾダヂヅデドバビブベボ"))
-_SEMI = dict(zip("ハヒフヘホ", "パピプペポ"))
+from delta_trace_db.db.util_text import _BAR, _CHUNK, _KANJI, _KATA, _HIRA, _LATIN, _LOOSE, _OKURI, _ONE_KANJI, \
+    _TOKEN, _TWO, _WORD, _has_kata, _has_width, _pairs, normalize
 
-
-def _tables() -> Tuple[Dict[int, str], Dict[str, str]]:
-    one = {i: chr(i - 0xFEE0) for i in range(0xFF01, 0xFF5F)}  # 全角の英数字と記号
-    one[0x3000] = " "
-    one.update({i: chr(i - 0x60) for i in range(0x30A1, 0x30F7)})  # カタカナ → ひらがな
-    one.update({ord(a): b for a, b in zip(_HALF, _FULL)})
-    two = {}
-    kata = {chr(ord(b) + 0x60) if "ぁ" <= b <= "ん" else b: a for a, b in zip(_HALF, _FULL)}
-    for table, mark in ((_VOICED, "ﾞ"), (_SEMI, "ﾟ")):
-        for a, b in table.items():
-            two[kata[a] + mark] = chr(ord(b) - 0x60)
-    return one, two
-
-
-_ONE, _TWO = _tables()
-_pairs = re.compile("[ｦ-ﾝ][ﾞﾟ]")
-
-
-def normalize(s: str) -> str:
-    """大文字と小文字、全角と半角、ひらがなとカタカナの違いを無くす。"""
-    if s.isascii():
-        return s.lower()
-    s = _pairs.sub(lambda m: _TWO.get(m[0], m[0]), s)
-    return s.translate(_ONE).lower().replace("ς", "σ")  # Python だけが、語の終わりの Σ を ς にする
-
-
-_KATA = [(chr(i), chr(i - 0x60)) for i in range(0x30A1, 0x30F7)]
-_has_kata = re.compile("[ァ-ヶ]")
-_has_width = re.compile("[！-～　ｦ-ﾟ]")
+# 漢字の並びの途中からは調べない。調べると、漢字だけの長い文章で、時間が長さの2乗になる
+_COMPOUND = re.compile(f"(?<![{_KANJI}])[{_KANJI}]+(?:[{_OKURI}][{_KANJI}]+)+[{_OKURI}]?")
 
 
 def normalize_all(docs: List[str]) -> Tuple[List[str], str]:
@@ -65,20 +37,6 @@ def normalize_all(docs: List[str]) -> Tuple[List[str], str]:
         out = [normalize(d) for d in docs]
         s = "\0".join(out)
     return out, s
-
-
-# 言葉の区切り。英数字は、delta_trace_db や 0.10.1 のような並びを1語にする
-_LATIN = re.compile(r"[0-9a-z]+(?:[_.\-][0-9a-z]+)*")
-_KANJI = "々〆㐀-䶿一-鿿豈-﫿"
-_HIRA = "ぁ-ゟー"
-_OKURI = "いきぎしちびみりえけげせてねべめれ"  # 漢字の間に入る送り仮名（取り消し、問い合わせ、受け付け）
-_CHUNK = re.compile(f"[^\\s、。・，．「」『』（）()\\[\\]{{}}<>【】〈〉《》,;:!?\"'`/\\\\|=+*&^%$#@~…‥！？：；｜]+")
-_GROUP = re.compile(r"[^\s|｜]+(?:[|｜][^\s|｜]+)+")
-_TOKEN = re.compile(f"[0-9A-Za-z０-９Ａ-Ｚａ-ｚ_.\\-]+|[{_KANJI}]+[{_HIRA}]?|[ァ-ヺーｦ-ﾟ]{{2,}}|[^\\x00-\\x7f{_HIRA}{_KANJI}ァ-ヺーｦ-ﾟ０-９Ａ-Ｚａ-ｚ]+")
-_COMPOUND = re.compile(f"[{_KANJI}]+(?:[{_OKURI}][{_KANJI}]+)+[{_OKURI}]?")
-_ONE_KANJI = re.compile(f"[{_KANJI}]")
-_WORD = 0.5  # 言葉の一部だけが見つかったとき、これより少なければ無関係とみなす
-_LOOSE = 0.9  # 送り仮名か長音だけが違うとき
 
 
 def _parts(text: str) -> List[str]:
@@ -194,15 +152,22 @@ def words(text: str) -> List[Any]:
     """
     out: Dict[str, Any] = {}
 
-    def group(m) -> str:
-        alts = [(normalize(a), ws) for a in re.split("[|｜]", m[0]) if (ws := words(a))]
-        if len(alts) > 1:
-            g = Group(alts)
-            out.setdefault(g.text, g)
-            return " "
-        return m[0]
-
-    text = _GROUP.sub(group, text)
+    # 「a|b」の並びを取り出す。正規表現で探すと、長い文章で時間が長さの2乗になる
+    rest: List[str] = []
+    for part in text.split():
+        run: List[str] = []
+        for a in _BAR.split(part) + [""]:  # 空の部分で、並びが切れる
+            if a:
+                run.append(a)
+                continue
+            alts = [(normalize(b), ws) for b in run if (ws := words(b))] if len(run) > 1 else []
+            if len(alts) > 1:
+                g = Group(alts)
+                out.setdefault(g.text, g)
+            else:
+                rest += run
+            run = []
+    text = " ".join(rest)
 
     def add(w: str, size: int, phrase: bool = False, stem: Optional[str] = None) -> None:
         if w not in out:

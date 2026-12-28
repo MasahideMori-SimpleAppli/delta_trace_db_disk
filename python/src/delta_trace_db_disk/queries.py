@@ -1,192 +1,17 @@
 # coding: utf-8
 """
-delta_trace_db 0.10.1 に無いクエリ。
+履歴を扱うクエリ。
 
-patch、patchOne、upsert、searchText は、Query の新しい種類（type）。
-HistoryQuery と UndoQuery は、履歴を扱う別のクラス。当面はディスク保存版だけの機能で、delta_trace_db には入れない
-（2026-12-28 に決定）。delta_trace_db の新しい版に合わせるときも、消さずに残す。
-delta_trace_db に同じ種類が入ったら、ExtraQuery は不要になる。JSON の形は変わらない。
+HistoryQuery と UndoQuery は、当面はディスク保存版だけの機能で、delta_trace_db には入れない（2026-12-28 に決定）。
+delta_trace_db の新しい版に合わせるときも、消さずに残す。
 """
 from datetime import datetime, timezone
-from enum import Enum
 from typing import Any, Dict, List, Optional, Union, override
 
-from delta_trace_db import Cause, Query, QueryExecutionResult, QueryResult
+from delta_trace_db import Cause, QueryExecutionResult, QueryFormatError
 from delta_trace_db.db.util_non_finite import UtilNonFinite
 from delta_trace_db.query.nodes.query_node import QueryNode
-from delta_trace_db.query.sort.abstract_sort import AbstractSort
 from file_state_manager.cloneable_file import CloneableFile
-
-from delta_trace_db_disk._update import FieldUpdate
-
-
-class EnumExtraQueryType(Enum):
-    """
-    (en) The query types that delta_trace_db 0.10.1 does not have.
-
-    (ja) delta_trace_db 0.10.1 に無い、クエリの種類です。
-    """
-    patch = "patch"
-    patchOne = "patchOne"
-    upsert = "upsert"
-    searchText = "searchText"
-
-
-def _strings(name: str, v: Any, empty: bool = False) -> None:
-    if not isinstance(v, list) or not all(isinstance(i, str) and i for i in v) or not (v or empty):
-        raise ValueError(f"{name} must be a list of field names.")
-
-
-class ExtraQuery(Query):
-    """
-    (en) A Query of the types in EnumExtraQueryType. Usually made with patch(), patch_one(),
-    upsert() or search_text(). It can also be put in a TransactionQuery.
-
-    (ja) EnumExtraQueryType の種類の Query です。通常は patch()、patch_one()、upsert()、
-    search_text() で作ります。TransactionQuery にも入れられます。
-    """
-
-    def __init__(self, target: str, type_: EnumExtraQueryType, updates: Optional[List[FieldUpdate]] = None,
-                 match_keys: Optional[List[str]] = None, text: Optional[str] = None,
-                 text_fields: Optional[List[str]] = None, **query_args):
-        super().__init__(target, type_, **query_args)
-        t = type_.name
-        if t in ("patch", "patchOne"):
-            if not updates or not all(isinstance(u, FieldUpdate) for u in updates):
-                raise ValueError(f"updates (a list of FieldUpdate) is required for {t}.")
-            if self.query_node is None:
-                raise ValueError(f"queryNode is required for {t}.")
-        elif t == "upsert":
-            _strings("matchKeys", match_keys)
-            if not self.add_data:
-                raise ValueError("addData is required for upsert.")
-            if self.serial_key in match_keys:
-                raise ValueError("matchKeys must not contain the serialKey.")
-        else:
-            if not isinstance(text, str) or not text.strip():
-                raise ValueError("text is required for searchText.")
-            if text_fields is not None:
-                _strings("textFields", text_fields)
-        self.updates = updates
-        self.match_keys = match_keys
-        self.text = text
-        self.text_fields = text_fields
-
-    @classmethod
-    def patch(cls, target: str, query_node: QueryNode, updates: List[FieldUpdate], return_data: bool = False,
-              must_affect_at_least_one: bool = True, cause: Optional[Cause] = None) -> "ExtraQuery":
-        """
-        (en) Changes parts of all items that match the condition. If one of the updates cannot be
-        applied to one of the items, the query fails and nothing is changed.
-
-        (ja) 条件に合う全ての要素の、一部だけを変更します。1件でも変更できないものがあれば、
-        クエリは失敗し、何も変わりません。
-        """
-        return cls(target, EnumExtraQueryType.patch, updates=updates, query_node=query_node, return_data=return_data,
-                   must_affect_at_least_one=must_affect_at_least_one, cause=cause)
-
-    @classmethod
-    def patch_one(cls, target: str, query_node: QueryNode, updates: List[FieldUpdate], return_data: bool = False,
-                  must_affect_at_least_one: bool = True, cause: Optional[Cause] = None) -> "ExtraQuery":
-        """
-        (en) The same as patch, but only the first item that matches is changed.
-
-        (ja) patch と同じですが、条件に合う最初の1件だけを変更します。
-        """
-        return cls(target, EnumExtraQueryType.patchOne, updates=updates, query_node=query_node,
-                   return_data=return_data, must_affect_at_least_one=must_affect_at_least_one, cause=cause)
-
-    @classmethod
-    def upsert(cls, target: str, add_data: List[Dict[str, Any]], match_keys: List[str],
-               serial_key: Optional[str] = None, return_data: bool = False,
-               cause: Optional[Cause] = None) -> "ExtraQuery":
-        """
-        (en) For each item, if there is an item whose values of all match_keys are equal, its fields
-        are overwritten with those of the given item (the serial_key is kept). Otherwise, the item is
-        added. In the result, hit_count is the number of the overwritten items, and
-        update_count - hit_count is that of the added items.
-        The query fails if a match key is missing or None, or if two or more items already match.
-
-        (ja) 要素ごとに、match_keys の値が全て等しい要素があれば、渡した項目で上書きします（serial_key は
-        変えません）。無ければ追加します。結果の hit_count は上書きした数、update_count - hit_count は
-        追加した数です。match_keys の項目が無いか None の場合と、合う要素が既に2件以上ある場合は失敗します。
-        """
-        return cls(target, EnumExtraQueryType.upsert, match_keys=match_keys, add_data=add_data,
-                   serial_key=serial_key, return_data=return_data, cause=cause)
-
-    @classmethod
-    def search_text(cls, target: str, text: str, text_fields: Optional[List[str]] = None,
-                    query_node: Optional[QueryNode] = None, sort_obj: Optional[AbstractSort] = None,
-                    offset: Optional[int] = None, limit: Optional[int] = None,
-                    cause: Optional[Cause] = None) -> "ExtraQuery":
-        """
-        (en) Searches by words, and returns the items from the closest one. Upper and lower case,
-        full and half width, and hiragana and katakana are not distinguished. The words do not all
-        have to be found. The result has scores (1.0 if everything is found).
-        text_fields limits the fields to look in, and sort_obj is used for items with the same score.
-
-        (ja) 言葉で探し、近い順に返します。大文字と小文字、全角と半角、ひらがなとカタカナは区別しません。
-        全ての言葉が無くても見つかります。結果には scores（全て見つかれば 1.0）が付きます。
-        text_fields は探す項目を絞り、sort_obj は点が同じ要素の並べ替えに使います。
-        """
-        return cls(target, EnumExtraQueryType.searchText, text=text, text_fields=text_fields, query_node=query_node,
-                   sort_obj=sort_obj, offset=offset, limit=limit, cause=cause)
-
-    @classmethod
-    def from_dict(cls, src: Dict[str, Any]) -> "ExtraQuery":
-        q = Query.from_dict({**src, "type": "search"})
-        updates = src.get("updates")
-        if updates is not None and not (isinstance(updates, list) and all(isinstance(u, dict) for u in updates)):
-            raise ValueError("updates must be a list of FieldUpdate.")
-        return cls(q.target, EnumExtraQueryType[src["type"]],
-                   updates=None if updates is None else [FieldUpdate.from_dict(u) for u in updates],
-                   match_keys=src.get("matchKeys"), text=src.get("text"), text_fields=src.get("textFields"),
-                   add_data=q.add_data, query_node=q.query_node, sort_obj=q.sort_obj, offset=q.offset, limit=q.limit,
-                   return_data=q.return_data, must_affect_at_least_one=q.must_affect_at_least_one,
-                   serial_key=q.serial_key, cause=q.cause)
-
-    @override
-    def to_dict(self) -> Dict[str, Any]:
-        d = super().to_dict()
-        d["updates"] = None if self.updates is None else [u.to_dict() for u in self.updates]
-        d["matchKeys"] = self.match_keys
-        d["text"] = self.text
-        d["textFields"] = self.text_fields
-        return d
-
-    @override
-    def clone(self) -> "ExtraQuery":
-        return ExtraQuery.from_dict(self.to_dict())
-
-
-def query_from_dict(src: Dict[str, Any]) -> Query:
-    """Query を復元する。追加した種類なら ExtraQuery になる。"""
-    return ExtraQuery.from_dict(src) if src.get("type") in EnumExtraQueryType.__members__ else Query.from_dict(src)
-
-
-class ExtraQueryResult(QueryResult):
-    """
-    (en) The result of an ExtraQuery. scores is set only for searchText.
-
-    (ja) ExtraQuery の結果です。scores は searchText のときだけ入ります。
-    """
-
-    def __init__(self, *args, scores: Optional[List[float]] = None, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.scores = scores
-
-    @classmethod
-    def from_dict(cls, src: Dict[str, Any]) -> "ExtraQueryResult":
-        r = QueryResult.from_dict({**src, "type": "search"})
-        return cls(r.is_success, r.target, EnumExtraQueryType[src["type"]], r.result, r.db_length, r.update_count,
-                   r.hit_count, r.error_message, scores=src.get("scores"))
-
-    @override
-    def to_dict(self) -> Dict[str, Any]:
-        d = super().to_dict()
-        if self.scores is not None:
-            d["scores"] = list(self.scores)
-        return d
 
 
 # ---------------------------------------------------------------- 履歴
@@ -200,6 +25,21 @@ def _time(name: str, v: Union[str, datetime, None]) -> Optional[datetime]:
         return t.astimezone(timezone.utc)
     except (ValueError, AttributeError):
         raise ValueError(f"{name} must be a time with a time zone, such as 2026-01-31T09:00:00+09:00.") from None
+
+
+def _bool(src: Dict[str, Any], key: str, where: str) -> bool:
+    """JSON の真偽値。"false" のような文字列を、真とみなさない。"""
+    v = src.get(key)
+    if v is not None and not isinstance(v, bool):
+        raise QueryFormatError(f"{where}.{key}", None, [], f"{where}.{key}: must be true or false.")
+    return v is True
+
+
+def _map(src: Dict[str, Any], key: str, where: str) -> Optional[Dict[str, Any]]:
+    v = src.get(key)
+    if v:
+        QueryFormatError.check_kind(v, "a map", f"{where}.{key}")
+    return v or None
 
 
 def _count(name: str, v: Any, least: int) -> None:
@@ -284,10 +124,11 @@ class HistoryQuery(CloneableFile):
 
     @classmethod
     def from_dict(cls, src: Dict[str, Any]) -> "HistoryQuery":
-        return cls(src.get("target"), QueryNode.from_dict(src["itemNode"]) if src.get("itemNode") else None,
+        node, most = _map(src, "itemNode", "HistoryQuery"), src.get("maxChanges")
+        return cls(src.get("target"), QueryNode.from_dict(node) if node else None,
                    src.get("text"), src.get("who"), src.get("since"), src.get("until"), src.get("serial"),
-                   src.get("commitId"), src.get("beforeCommit"), src.get("oldestFirst", False),
-                   src.get("withChanges", False), src.get("maxChanges", 20), src.get("limit"))
+                   src.get("commitId"), src.get("beforeCommit"), _bool(src, "oldestFirst", "HistoryQuery"),
+                   _bool(src, "withChanges", "HistoryQuery"), 20 if most is None else most, src.get("limit"))
 
     @override
     def to_dict(self) -> Dict[str, Any]:
@@ -377,8 +218,9 @@ class UndoQuery(CloneableFile):
 
     @classmethod
     def from_dict(cls, src: Dict[str, Any]) -> "UndoQuery":
-        return cls(src.get("commitId"), src.get("skipConflicts", False),
-                   Cause.from_dict(src["cause"]) if src.get("cause") else None)
+        cause = _map(src, "cause", "UndoQuery")
+        return cls(src.get("commitId"), _bool(src, "skipConflicts", "UndoQuery"),
+                   Cause.from_dict(cause) if cause else None)
 
     @override
     def to_dict(self) -> Dict[str, Any]:

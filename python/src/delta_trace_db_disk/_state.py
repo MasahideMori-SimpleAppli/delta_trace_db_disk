@@ -325,8 +325,11 @@ def current(col: Col, seq: int):
     return Below(col.base, seq)
 
 
-def read(col: Col, seqs: Iterable[int], fields=None, shared: bool = False) -> Dict[int, Dict[str, Any]]:
-    """番号で要素を読む。無い番号は結果に含めない。shared が True なら、書き換えてはいけない辞書を返すことがある。"""
+def read(col: Col, seqs: Iterable[int], fields=None, shared: bool = False, exact: bool = False) -> Dict[int, Dict[str, Any]]:
+    """
+    番号で要素を読む。無い番号は結果に含めない。shared が True なら、書き換えてはいけない辞書を返すことがある。
+    fields を指定して exact が False なら、要素に無い項目が null として入ることがある。
+    """
     got: Dict[int, Dict[str, Any]] = {}
     groups: Dict[int, List[int]] = {}
     base = col.base
@@ -344,7 +347,7 @@ def read(col: Col, seqs: Iterable[int], fields=None, shared: bool = False) -> Di
     for i, part in groups.items():
         ref = base.blocks[i]
         if len(part) * 12 > ref[6]:  # 多ければ、塊ごと読むほうが速い
-            seq, ds = patched(base.files, ref, fields)
+            seq, ds = patched(base.files, ref, fields, exact)
             all_rows = dict(zip(seq, ds))
             for s in part:
                 if s in all_rows:
@@ -414,6 +417,11 @@ class Tx:
 
     def col(self, name: str) -> Optional[Col]:
         return self.cols[name] if name in self.cols else self.state.cols.get(name)
+
+    @property
+    def names(self) -> List[str]:
+        """全てのコレクションの名前。"""
+        return [n for n in {**self.state.cols, **self.cols} if self.col(n) is not None]
 
     def _write(self, name: str) -> Col:
         c = self.cols.get(name)
@@ -561,34 +569,35 @@ class Tx:
         want が True なら、変えた後の要素を返す。
         """
         c = self._write(name)
-        big, small = [], []
+        rows, small = [], []
         for s in seqs:
             v = current(c, s)
-            (big if type(v) is not Below and row_size(v) >= BIG_ROW else small).append((s, v))
-        rest = read(c, [s for s, _ in small]) if small else {}
+            big = type(v) is not Below and row_size(v) >= BIG_ROW
+            rows.append((s, v, big))
+            if not big:
+                small.append(s)
+        rest = read(c, small) if small else {}
         out = {}
         puts, edits = [], []  # (番号, 要素), (番号, 変更, 値, 要素, 変わった項目)
-        for s, v in small:
-            new, e = apply_updates(rest[s], updates, copy)
+        for s, v, big in rows:  # 失敗したときに、最初にできなかった要素の理由を返せるよう、順番に行う
+            new, e = apply_updates(peek(v) if big else rest[s], updates, copy)
             b = encode_row(e)
+            if big:
+                if has_mark(b):
+                    e = decode_values(b)
+                    new = apply_edits(load_row(v), e)
+                size = row_size(v)
+                if len(b) * EDIT_RATIO > size or type(v) is Grown and v.extra + len(b) > size - v.extra:
+                    puts.append((s, new))
+                else:
+                    g = Grown(v, b)
+                    g.keep(new)
+                    edits.append((s, b, g, new, {x[0][0] for x in e}))
             # 塊の中の要素の大きさは、書いてみるまで分からない
-            if len(b) * EDIT_RATIO >= BIG_ROW or type(v) is not Below or has_mark(b) or len(row := encode_row(new)) < max(BIG_ROW, EDIT_RATIO * len(b)):
+            elif len(b) * EDIT_RATIO >= BIG_ROW or type(v) is not Below or has_mark(b) or len(row := encode_row(new)) < max(BIG_ROW, EDIT_RATIO * len(b)):
                 puts.append((s, new))
             else:
                 edits.append((s, b, row, new, {x[0][0] for x in e}))
-        for s, v in big:
-            new, e = apply_updates(peek(v), updates, copy)
-            b = encode_row(e)
-            if has_mark(b):
-                e = decode_values(b)
-                new = apply_edits(load_row(v), e)
-            size = row_size(v)
-            if len(b) * EDIT_RATIO > size or type(v) is Grown and v.extra + len(b) > size - v.extra:
-                puts.append((s, new))
-            else:
-                g = Grown(v, b)
-                g.keep(new)
-                edits.append((s, b, g, new, {x[0][0] for x in e}))
         if puts:
             self.put(name, [s for s, _ in puts], [d for _, d in puts])
             if want:

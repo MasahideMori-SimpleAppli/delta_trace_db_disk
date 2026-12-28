@@ -1,21 +1,14 @@
 # coding: utf-8
-from delta_trace_db_disk._update import EnumFieldUpdateType, FieldUpdate
 from delta_trace_db_disk.database import DeltaTraceDiskDatabase, HistoryEntry
 from delta_trace_db_disk.errors import CorruptedError, DatabaseLockedError, DiskDatabaseError, \
     UnsupportedFormatError, WriteFailedError
-from delta_trace_db_disk.queries import EnumExtraQueryType, ExtraQuery, ExtraQueryResult, HistoryQuery, HistoryResult, \
-    UndoQuery, UndoResult
+from delta_trace_db_disk.queries import HistoryQuery, HistoryResult, UndoQuery, UndoResult
 
 __all__ = [
     "CorruptedError",
     "DatabaseLockedError",
     "DeltaTraceDiskDatabase",
     "DiskDatabaseError",
-    "EnumExtraQueryType",
-    "EnumFieldUpdateType",
-    "ExtraQuery",
-    "ExtraQueryResult",
-    "FieldUpdate",
     "HistoryEntry",
     "HistoryQuery",
     "HistoryResult",

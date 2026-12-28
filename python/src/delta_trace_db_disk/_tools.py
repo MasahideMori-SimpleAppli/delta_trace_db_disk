@@ -11,8 +11,9 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from delta_trace_db import Actor, AggregateGroupKey, Aggregation, Cause, EnumActorType, EnumAggregateType, \
-    EnumQueryType as T, Permission, RawQueryBuilder, TemporalTrace, TimestampNode
+from delta_trace_db import Actor, AggregateGroupKey, Aggregation, Cause, DryRunResult, EnumActorType, EnumAggregateType, \
+    EnumFieldUpdateType as F, EnumQueryType as T, EnumValueType, FieldUpdate, Permission, RawQueryBuilder, \
+    TemporalTrace, TimestampNode
 from delta_trace_db.db.util_non_finite import UtilNonFinite
 from delta_trace_db.query.nodes.comparison_node import FieldEquals
 from delta_trace_db.query.nodes.enum_node_type import EnumNodeType
@@ -23,14 +24,13 @@ from delta_trace_db.query.sort.single_sort import SingleSort
 
 from delta_trace_db_disk import _text
 from delta_trace_db_disk._format import encode_value
-from delta_trace_db_disk._update import EnumFieldUpdateType as F, FieldUpdate
 from delta_trace_db_disk.errors import DiskDatabaseError
-from delta_trace_db_disk.queries import ExtraQuery, HistoryQuery, UndoQuery
+from delta_trace_db_disk.queries import HistoryQuery, UndoQuery
 
 LEVELS = ("read", "write", "all")
 # 1回でコレクション全体を変えるもの。level が all のときだけ使える
 WHOLE = frozenset({"clear", "clearAdd", "clearAddCsv", "removeCollection", "renameField", "conformToTemplate", "mask"})
-READ = frozenset({"search", "searchOne", "getAll", "count", "aggregate", "getKeys", "searchText"})
+READ = frozenset({"search", "searchOne", "getAll", "count", "aggregate", "getKeys", "getSchema", "searchText"})
 CLIP = 500  # 一覧で見せる文字列の長さ
 _CLIPPED = re.compile(r"\[\+\d+ (chars|values)\]")
 
@@ -118,8 +118,9 @@ TOOLS: Dict[str, Tuple[str, str, Dict[str, Any], Dict[str, bool]]] = {
                      by_others=_b("Set true to undo a commit made by someone else."),
                      skip_conflicts=_b("Set true to undo only what was not changed later."), why=_WHY),
              {"destructiveHint": True}),
-    "query": ("read", "Runs a DeltaTraceDB query (Query or TransactionQuery) in JSON, for what the other tools cannot "
-                      "do, such as aggregate, joins and transactions.",
+    "query": ("read", "Runs a DeltaTraceDB query (Query, TransactionQuery or DryRunQuery) in JSON, for what the other "
+                      "tools cannot do, such as aggregate, joins and transactions. To see what a query would change "
+                      'without changing it, send {"className":"DryRunQuery","query":...}.',
               _schema(["query"], query=_o('e.g. {"type":"aggregate","target":"notes","aggregations":[{"type":"count_",'
                                           '"alias":"n"}],"groupBy":[{"field":"status"}]}'),
                       why=_s("Required if the query changes data.")), {"destructiveHint": True}),
@@ -315,7 +316,7 @@ class Tools:
     def _run(self, q, history: bool = False) -> Any:
         r = self.db.execute_query_object(q, self.permissions, allow_history=True)
         if not r.is_success:
-            raise ToolError(r.error_message or "The query failed.")
+            raise ToolError((r.result if isinstance(r, DryRunResult) else r).error_message or "The query failed.")
         return r
 
     def _cause(self, s: Session, why: str, what: str) -> Cause:
@@ -357,25 +358,9 @@ class Tools:
         limit, offset = args.get("limit", 10), args.get("offset", 0)
         if limit < 1 or offset < 0:
             raise ToolError("limit must be 1 or greater, and offset must be 0 or greater.")
-        sort = None
-        if args.get("sort"):
-            f = args["sort"]
-            sort = SingleSort(field=f.lstrip("-"), reversed_=f.startswith("-"))
-        scores = None
-        if args.get("text"):
-            r = self._run(ExtraQuery.search_text(name, args["text"], query_node=node, sort_obj=sort, offset=offset,
-                                                 limit=limit))
-            items, scores = r.result, r.scores
-        else:
-            kw = {"target": name, "sort_obj": sort}
-            n = self._run(RawQueryBuilder.search(query_node=node, limit=0, **kw).build() if node is not None
-                          else RawQueryBuilder.get_all(limit=0, **kw).build()).hit_count
-            # 並べ替えの指定が無ければ、新しいもの（後に追加したもの）から返す
-            start, stop = (offset, offset + limit) if sort is not None else (max(n - offset - limit, 0), max(n - offset, 0))
-            kw.update(offset=start, limit=stop - start)
-            r = self._run(RawQueryBuilder.search(query_node=node, **kw).build() if node is not None
-                          else RawQueryBuilder.get_all(**kw).build())
-            items = r.result if sort is not None else r.result[::-1]
+        r = self._find_sorted(name, args, node, limit, offset)
+        items = r.result if args.get("sort") or args.get("text") else r.result[::-1]
+        scores = r.scores
         out: Dict[str, Any] = {"hits": r.hit_count, "items": []}
         if not r.hit_count:
             self._explain_nothing(name, args, out)
@@ -406,6 +391,37 @@ class Tools:
                 out["last_change"] = {"commit": c["commitId"], "time": _short_time(c["time"]),
                                       "who": c["cause"]["who"]["id"], "why": clip(c["cause"]["why"], 200)}
         return out
+
+    def _find_sorted(self, name: str, args, node: Optional[QueryNode], limit: int, offset: int) -> Any:
+        """find の検索。並べ替えの項目に整数と小数が混ざっていれば、数として並べ替える。"""
+        f = args.get("sort")
+
+        def run(sort) -> Any:
+            if args.get("text"):
+                return self._run(RawQueryBuilder.search_text(name, args["text"], query_node=node, sort_obj=sort,
+                                                             offset=offset, limit=limit).build())
+            kw = {"target": name, "sort_obj": sort}
+            make = (lambda **k: RawQueryBuilder.search(query_node=node, **kw, **k).build()) if node is not None else (
+                lambda **k: RawQueryBuilder.get_all(**kw, **k).build())
+            if sort is not None:
+                return self._run(make(offset=offset, limit=limit))
+            # 並べ替えの指定が無ければ、新しいもの（後に追加したもの）から返す
+            stop = max(self._run(make(limit=0)).hit_count - offset, 0)
+            start = max(stop - limit, 0)
+            return self._run(make(offset=start, limit=stop - start))
+
+        if not f:
+            return run(None)
+        tries = [EnumValueType.auto_, EnumValueType.floatStrict_]
+        for t in tries:
+            try:
+                return run(SingleSort(field=f.lstrip("-"), reversed_=f.startswith("-"), v_type=t))
+            except ToolError as e:
+                if not str(e).startswith("execute_query"):
+                    raise
+                if t is tries[-1]:
+                    raise ToolError(f'The items cannot be sorted by "{f.lstrip("-")}", because the values have different '
+                                    "types. Use condition to choose the items, or sort by another field.") from None
 
     def _explain_nothing(self, name: str, args, out) -> None:
         """0件のとき、名前の間違いなら知らせ、値の種類が少なければ、ある値を教える。"""
@@ -499,7 +515,7 @@ class Tools:
         note = self._new_fields(name, list(dict.fromkeys(k for x in items for k in x)))
         cause = self._cause(s, args["why"], f"save {name}")
         if keys:
-            r = self._run(ExtraQuery.upsert(name, items, keys, serial_key=serial, return_data=True, cause=cause))
+            r = self._run(RawQueryBuilder.upsert(name, items, keys, serial_key=serial, return_data=True, cause=cause).build())
         else:
             r = self._run(RawQueryBuilder.add(target=name, raw_add_data=items, serial_key=serial, return_data=True,
                                               cause=cause).build())
@@ -541,8 +557,8 @@ class Tools:
         node = self._target(args)
         name = args["collection"]
         note = self._new_fields(name, [u.field for u in ups if u.type is not F.remove_])
-        r = self._run(ExtraQuery.patch(name, node, ups, return_data=not args.get("many"), cause=self._cause(
-            s, args["why"], f"patch {name}: " + ", ".join(u.field for u in ups))))
+        r = self._run(RawQueryBuilder.patch(name, node, ups, return_data=not args.get("many"), cause=self._cause(
+            s, args["why"], f"patch {name}: " + ", ".join(u.field for u in ups))).build())
         # 番号を取り違えたときに気付けるよう、何を変えたのかが分かる短い見出しを返す
         item = {k: clip(v, 60) for d in r.result[:1] for k, v in [
             *[(k, v) for k, v in d.items() if k == "id"], *[(k, v) for k, v in d.items() if k != "id" and isinstance(v, str)][:1]]}
@@ -586,6 +602,12 @@ class Tools:
 
     def _query(self, args, s: Session) -> Dict[str, Any]:
         src = dict(args["query"])
+        dry = src.get("className") == "DryRunQuery"
+        limit = src.get("exampleLimit")
+        if dry:
+            if not isinstance(src.get("query"), dict):
+                raise ToolError('DryRunQuery needs "query" (a Query or a TransactionQuery).')
+            src = dict(src["query"])
         multi = "queries" in src
         queries = [dict(q) for q in (src["queries"] if multi else [src])]
         level = self._level(s)
@@ -593,12 +615,13 @@ class Tools:
         for q in queries:
             q["className"] = "Query"
             t = q.get("type")
-            names = [*T.__members__, "patch", "patchOne", "upsert", "searchText"]
+            names = list(T.__members__)
             if t not in names:
                 near = difflib.get_close_matches(str(t), names, 1)
                 raise ToolError(f'"{t}" is not a query type.' + (f' Did you mean "{near[0]}"?' if near else "")
                                 + " Types: " + ", ".join(names) + ".")
-            if t not in READ:
+            q.setdefault("withWarnings", True)
+            if t not in READ and not dry:
                 write = True
                 if level == 0:
                     raise ToolError(f"{t} is not allowed. This connection can only read.")
@@ -619,7 +642,11 @@ class Tools:
                     q[k] = [{**more, **a} for a in q[k]]
             if isinstance(q.get("sortObj"), dict):
                 q["sortObj"].setdefault("className", "MultiSort" if "sortOrders" in q["sortObj"] else SingleSort.class_name)
-        r = self._run({"className": "TransactionQuery", "queries": queries} if multi else queries[0])
+        q = {"className": "TransactionQuery", "queries": queries} if multi else queries[0]
+        r = self._run({"className": "DryRunQuery", "query": q, "exampleLimit": limit} if dry else q)
+        changes = [_fit({k: v for k, v in c.items() if v not in (0, False, [])}, self.max_bytes // len(r.changes))[0]
+                   for c in r.changes] if dry else None
+        r = r.result if dry else r
         results = []
         for x in (r.results if multi else [r]):
             d: Dict[str, Any] = {"hits": x.hit_count}
@@ -639,6 +666,14 @@ class Tools:
                 shown.append(item)
             if shown or "note" in d:
                 d["items"] = shown
+            if x.is_truncated:
+                d["note"] = "Items were left out because of maxResultBytes."
+            if x.next_offset is not None and len(shown) == len(x.result):
+                d["next_offset"] = x.next_offset
+            if x.warnings:
+                d["warnings"] = [w["message"] for w in x.warnings]
             results.append(d)
         out = {"results": results} if multi else results[0]
+        if dry:
+            return {"dry_run": True, "would_change": changes, **out}
         return self._done(out) if write else out

@@ -25,7 +25,7 @@ from delta_trace_db_disk._tools import LEVELS, Session, Tools
 from delta_trace_db_disk.errors import DiskDatabaseError
 
 logger = logging.getLogger("delta_trace_db_disk")
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 MODERN = ["2026-07-28"]  # 要求ごとに版を書く方式
 HANDSHAKE = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]  # initialize で始める方式
 META = "io.modelcontextprotocol/"

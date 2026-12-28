@@ -16,19 +16,23 @@ from delta_trace_db import CsvFormatError, DeltaTraceDatabase, EnumQueryType as 
 from delta_trace_db.db.delta_trace_db_collection import Collection
 from delta_trace_db.db.util_duplicate import UtilDuplicate
 from delta_trace_db.db.util_mask import UtilMask
+from delta_trace_db.db.util_non_finite import UtilNonFinite
 from delta_trace_db.db.util_paging import UtilPaging
+from delta_trace_db.db.util_result import UtilResult
+from delta_trace_db.db.util_schema import UtilSchema
 from delta_trace_db.dsl.merge_source_index import MergeSourceIndex
 from delta_trace_db.query.aggregate.util_group import UtilGroup
 from delta_trace_db.query.nodes import comparison_node as cn, logical_node as ln
 from delta_trace_db.query.util_field import UtilField
+from delta_trace_db.query.util_query import UtilQuery
+from delta_trace_db.query.util_warning import UtilWarning
 
 from delta_trace_db_disk import _text
 from delta_trace_db_disk._format import index_key, to_jsonable
 from delta_trace_db_disk._state import Col, Tx, lookup, read, scan
 from delta_trace_db_disk.errors import DiskDatabaseError
-from delta_trace_db_disk.queries import EnumExtraQueryType as X, ExtraQueryResult
 
-READ = frozenset({T.search, T.searchOne, T.getAll, T.count, T.aggregate, T.getKeys, X.searchText})
+READ = frozenset({T.search, T.searchOne, T.getAll, T.count, T.aggregate, T.getKeys, T.getSchema, T.searchText})
 CREATE = frozenset({T.add, T.addCsv, T.clearAdd, T.clearAddCsv})
 NOT_IN_TRANSACTION = frozenset({T.removeCollection, T.merge, T.copyCollection})
 BATCH = 5000
@@ -40,8 +44,9 @@ _scalar = (str, int, float, bool, type(None))
 class Snapshot:
     """読み取り用に固定した状態。"""
 
-    def __init__(self, cols: Dict[str, Col]):
+    def __init__(self, cols: Dict[str, Col], names: List[str]):
         self.cols = cols
+        self.names = names  # 固定していないものも含む、全てのコレクションの名前
 
     def col(self, name: str) -> Optional[Col]:
         return self.cols.get(name)
@@ -80,13 +85,17 @@ def slim(q: Query) -> Dict[str, Any]:
     ログに残すクエリ。既定値は省く。追加するデータは同じフレームにあるので、ここには持たない。
     upsert だけは、渡されたデータと書いた要素が違うので、データを持つ。
     """
-    has_data = (q.add_data is not None or q.csv_text is not None) and q.type is not X.upsert
-    if has_data:
+    has_data = (q.add_data is not None or q.csv_text is not None) and q.type is not T.upsert
+    ignored = q.mask_fields is not None and q.type is not T.mask  # 使わないので検査されず、リストでないことがある
+    if has_data or ignored:
         q = _copy_module.copy(q)
+    if has_data:
         q.add_data = q.csv_text = None
+    if ignored:
+        q.mask_fields = None
     d = {k: v for k, v in q.to_dict().items() if v is not None}
     for k, default in (("returnData", False), ("resetSerial", False), ("mustAffectAtLeastOne", True),
-                       ("addMissingFields", True)):
+                       ("addMissingFields", True), ("withWarnings", False)):
         if d.get(k) is default:
             del d[k]
     if has_data:
@@ -225,10 +234,10 @@ def match(c: Col, node, extra: Optional[Set[str]] = frozenset(), one: bool = Fal
     return out
 
 
-def _batches(c: Col, seqs: List[int], fields=None, shared: bool = False) -> Iterator[Tuple[List[int], List[Dict[str, Any]]]]:
+def _batches(c: Col, seqs: List[int], fields=None, shared: bool = False, exact: bool = False) -> Iterator[Tuple[List[int], List[Dict[str, Any]]]]:
     for i in range(0, len(seqs), BATCH):
         part = seqs[i:i + BATCH]
-        got = read(c, part, fields, shared)
+        got = read(c, part, fields, shared, exact)
         part = [s for s in part if s in got]
         yield part, [got[s] for s in part]
 
@@ -238,6 +247,40 @@ def bodies(c: Col, seqs: List[int]) -> List[Dict[str, Any]]:
     return [d for _, ds in _batches(c, seqs) for d in ds]
 
 
+class _Lazy:
+    """要素を、必要になった分だけ、少しずつ読む。"""
+
+    def __init__(self, c: Col, seqs: List[int], fields: Optional[Set[str]]):
+        self.c, self.seqs, self.fields = c, seqs, fields
+
+    def _read(self, back: bool) -> Iterator[Dict[str, Any]]:
+        i, n = 0, 20
+        while i < len(self.seqs):
+            part = self.seqs[len(self.seqs) - i - n if len(self.seqs) > i + n else 0:len(self.seqs) - i] if back else (
+                self.seqs[i:i + n])
+            ds = [d for _, ds in _batches(self.c, part, self.fields, True, True) for d in ds]
+            yield from reversed(ds) if back else ds
+            i, n = i + n, min(n * 4, BATCH)
+
+    def __iter__(self) -> Iterator[Dict[str, Any]]:
+        return self._read(False)
+
+    def __reversed__(self) -> Iterator[Dict[str, Any]]:
+        return self._read(True)
+
+
+def _rows(q: Query, c: Col, seqs: List[int]) -> Tuple[List[Dict[str, Any]], bool]:
+    """要素を seqs の順に読み、(返す分, maxResultBytes のために省いたか) を返す。resultFields の項目だけを読む。"""
+    if q.result_fields is None and q.max_result_bytes is None:
+        return bodies(c, seqs), False
+    return UtilResult.to_rows(q, _Lazy(c, seqs, _tops(None if q.result_fields is None else set(q.result_fields))))
+
+
+def _limited(q: Query, items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], bool]:
+    """もう読んである要素の、(返す分, maxResultBytes のために省いたか)"""
+    return (items, False) if q.result_fields is None and q.max_result_bytes is None else UtilResult.to_rows(q, items)
+
+
 def _sorted(s, rows, item=lambda r: r[1]):
     if s is None:
         return rows
@@ -245,9 +288,9 @@ def _sorted(s, rows, item=lambda r: r[1]):
     return sorted(rows, key=functools.cmp_to_key(lambda a, b: cmp(item(a), item(b))))
 
 
-def _page(q: Query, c: Col, rows: List[Tuple[int, Optional[Dict[str, Any]]]]) -> Optional[List[Dict[str, Any]]]:
+def _page(q: Query, c: Col, rows: List[Tuple[int, Optional[Dict[str, Any]]]]) -> Optional[List[int]]:
     """
-    offset、startAfter、endBefore、limit を適用し、残った要素だけを読む。
+    offset、startAfter、endBefore、limit を適用し、残った要素の番号を返す。
     結果は UtilPaging と同じ。ページの位置を決められなければ None
     """
     seqs = [s for s, _ in rows]
@@ -274,7 +317,7 @@ def _page(q: Query, c: Col, rows: List[Tuple[int, Optional[Dict[str, Any]]]]) ->
             seqs = seqs[max(len(seqs) - q.limit, 0):]
         else:
             seqs = seqs[:q.limit]
-    return bodies(c, seqs)
+    return seqs
 
 
 def _index_of(c: Col, seqs: List[int], cursor: Dict[str, Any]) -> Optional[int]:
@@ -333,9 +376,44 @@ def _aggregate(view, q: Query, c: Col) -> QueryResult:
         r = UtilGroup.calculate(items, q.group_by or [], q.aggregations or [])
         if q.group_by is not None and q.sort_obj is not None:
             r.sort(key=functools.cmp_to_key(q.sort_obj.get_comparator()))
+        r, cut = UtilResult.to_rows(q, r)
     except ValueError as e:
         return QueryResult(False, q.target, q.type, [], c.length, 0, len(items), str(e))
-    return QueryResult(True, q.target, q.type, r, c.length, 0, len(items))
+    return QueryResult(True, q.target, q.type, r, c.length, 0, len(items), is_truncated=cut)
+
+
+class _Items:
+    """getSchema が調べる要素。len と、前から順に番号で読むことだけができる。"""
+
+    def __init__(self, c: Col, limit: Optional[int]):
+        self.c = c
+        # 一部だけを調べるときは、調べる要素だけを読む
+        few = limit is not None and 0 <= limit * SCAN_PER_LOOKUP < c.length
+        self.seqs = [s for s, _ in match(c, None, keep=False)] if few else None
+        self.source = scan(c, None, True)
+        self.start, self.part = 0, []
+
+    def __len__(self) -> int:
+        return self.c.length
+
+    def __getitem__(self, i: int) -> Dict[str, Any]:
+        if self.seqs is not None:
+            return read(self.c, [self.seqs[i]], None, True)[self.seqs[i]]
+        while i >= self.start + len(self.part):
+            self.start += len(self.part)
+            self.part = next(self.source)[1]
+        return self.part[i - self.start]
+
+
+def _get_schema(view, q: Query, permissions) -> QueryResult:
+    """コレクションの概要。値の例は、利用者がコレクションを検索できる場合だけ含める。"""
+    p = permissions
+    names = [n for n in view.names if p is None or n in p and T.getSchema in p[n].allows] if q.target == "*" else [q.target]
+    cols = [(n, c) for n in names if (c := view.col(n)) is not None]
+    rows, cut = UtilResult.to_rows(q, [UtilSchema.collect(n, _Items(c, q.limit), q.limit, p is None or UtilQuery.can_read(n, p))
+                                       for n, c in cols])
+    length = sum(c.length for _, c in cols)
+    return QueryResult(True, q.target, T.getSchema, rows, length, 0, length, is_truncated=cut)
 
 
 # ---------------------------------------------------------------- 書き込み
@@ -356,12 +434,16 @@ def replace_collection(tx: Tx, name: str, src: Dict[str, Any]) -> None:
     data, serial = src.get("data", []), src.get("serialNum", 0)
     if not isinstance(data, list) or not all(isinstance(d, dict) for d in data) or type(serial) is not int:
         raise ValueError("Invalid format: data must be a list of dicts, and serialNum must be an int.")
+    try:
+        data = copy_json(UtilNonFinite.decode_items(data))  # NaN などを表す辞書の1段は、深さに数えない
+    except RecursionError:
+        raise ValueError("Exceeded max allowed nesting depth") from None
     if tx.col(name) is not None:
         tx.do("drop", name)
     new_collection(tx, name)
     if serial:
         tx.do("serial", name, serial)
-    append(tx, name, copy_json(data))
+    append(tx, name, data)
 
 
 def _merge(tx: Tx, q: Query) -> QueryResult:
@@ -465,7 +547,8 @@ def _add(tx: Tx, q: Query, changed: List[str]) -> QueryResult:
     append(tx, q.target, items)
     if items or clear:
         changed.append(q.target)
-    return QueryResult(True, q.target, t, items if q.return_data else [], n + len(items), before + len(items), before)
+    rows, cut = _limited(q, items) if q.return_data else ([], False)
+    return QueryResult(True, q.target, t, rows, n + len(items), before + len(items), before, is_truncated=cut)
 
 
 def _update(tx: Tx, q: Query, c: Col, changed: List[str]) -> QueryResult:
@@ -484,42 +567,53 @@ def _update(tx: Tx, q: Query, c: Col, changed: List[str]) -> QueryResult:
                 out += ds
         out = _sorted(q.sort_obj, out, lambda d: d)
         changed.append(q.target)
-    return QueryResult(True, q.target, q.type, out, c.length, len(seqs), len(seqs))
+    out, cut = _limited(q, out)
+    return QueryResult(True, q.target, q.type, out, c.length, len(seqs), len(seqs), is_truncated=cut)
 
 
-def _patch(tx: Tx, q, c: Col, changed: List[str]) -> QueryResult:
-    seqs = [s for s, _ in match(c, q.query_node, one=q.type == X.patchOne, keep=False)]
+def _patch(tx: Tx, q: Query, c: Col, changed: List[str]) -> QueryResult:
+    if q.updates is None:
+        raise ValueError("updates is required.")
+    seqs = [s for s, _ in match(c, q.query_node, one=q.type == T.patchOne, keep=False)]
     out: List[Dict[str, Any]] = []
     for part in (seqs[i:i + BATCH] for i in range(0, len(seqs), BATCH)):
         try:
             out += tx.patch(q.target, part, q.updates, copy_json, q.return_data)
         except ValueError as e:
-            return _result(q, c.length, error=str(e))
+            return QueryResult(False, q.target, q.type, [], c.length, 0, 0, str(e))
     if seqs:
         changed.append(q.target)
-    return _result(q, c.length, out, len(seqs), len(seqs))
+    out, cut = _limited(q, out)
+    return QueryResult(True, q.target, q.type, out, c.length, len(seqs), len(seqs), is_truncated=cut)
 
 
-def _upsert(tx: Tx, q, changed: List[str]) -> QueryResult:
+def _upsert(tx: Tx, q: Query, changed: List[str]) -> QueryResult:
     c = tx.col(q.target)
     n = c.length if c is not None else 0
+
+    def fail(message: str) -> QueryResult:
+        return QueryResult(False, q.target, q.type, [], n, 0, 0, message)
+
+    if q.add_data is None or q.match_keys is None:
+        raise ValueError("addData and matchKeys are required.")
+    if q.serial_key in q.match_keys:
+        return fail("matchKeys must not contain the serialKey.")
     items = copy_json(q.add_data)
     serial_key = q.serial_key
     if serial_key is not None and any(serial_key not in x for x in items):
-        return _result(q, n, error="The target serialKey does not exist")
+        return fail("The target serialKey does not exist")
     keys = [UtilDuplicate._key_values(x, q.match_keys) for x in items]
     for i, k in enumerate(keys):
-        if k is None or any(_has_nan(UtilField.get_nested_field_value(items[i], f)) for f in q.match_keys):
-            return _result(q, n, error=f"addData[{i}] must have a value for all of the matchKeys "
-                                       f"({', '.join(q.match_keys)}).")
+        if k is None or any(UtilDuplicate._has_nan(UtilField.get_nested_field_value(items[i], f)) for f in q.match_keys):
+            return fail(f"addData[{i}] must have a value for all of the matchKeys ({', '.join(q.match_keys)}).")
     wanted = set(keys)
     found: Dict[Any, int] = {}
     for s, d in _may_duplicate(c, items, q.match_keys) if c is not None else ():
         k = UtilDuplicate._key_values(d, q.match_keys)
         if k in wanted:
             if k in found:
-                return _result(q, n, error=f"Two or more items match the matchKeys of addData[{keys.index(k)}]. "
-                                           "Delete the duplicates first, or use other matchKeys.")
+                return fail(f"Two or more items match the matchKeys of addData[{keys.index(k)}]. "
+                            "Delete the duplicates first, or use other matchKeys.")
             found[k] = s
     old = read(c, found.values()) if found else {}
     if c is None:
@@ -546,19 +640,10 @@ def _upsert(tx: Tx, q, changed: List[str]) -> QueryResult:
         seqs = sorted(old)
         tx.put(q.target, seqs, [old[s] for s in seqs])
     append(tx, q.target, fresh)
-    changed.append(q.target)
-    return _result(q, n + len(fresh), list(done.values()) if q.return_data else [], len(old) + len(fresh), len(old))
-
-
-def _has_nan(v: Any) -> bool:
-    if isinstance(v, (list, dict)):
-        return any(map(_has_nan, v.values() if isinstance(v, dict) else v))
-    return v != v
-
-
-def _result(q, length: int, rows=(), updated: int = 0, hit: int = 0, error: Optional[str] = None,
-            scores: Optional[List[float]] = None) -> ExtraQueryResult:
-    return ExtraQueryResult(error is None, q.target, q.type, list(rows), length, updated, hit, error, scores=scores)
+    if done:
+        changed.append(q.target)
+    rows, cut = _limited(q, list(done.values())) if q.return_data else ([], False)
+    return QueryResult(True, q.target, q.type, rows, n + len(fresh), len(old) + len(fresh), len(old), is_truncated=cut)
 
 
 def _texts(ds: List[Dict[str, Any]], fields: Optional[List[str]] = None) -> List[str]:
@@ -603,11 +688,16 @@ class _Skip:
         return not any([self._may(r) for r in (ref, *ref[7])])
 
 
-def _search_text(q, c: Col) -> QueryResult:
+def _search_text(q: Query, c: Col) -> QueryResult:
     """言葉で探す。点は、条件に合う全ての要素の中での珍しさで決まる。"""
+    if q.text is None:
+        raise ValueError("text is required.")
+    for name, v in (("offset", q.offset), ("limit", q.limit)):
+        if v is not None and v < 0:
+            raise ValueError(f"{name} must be 0 or greater.")
     search = _text.TextSearch(q.text)
     if not search.words:
-        return _result(q, c.length, error="text has no words to look for.")
+        return QueryResult(False, q.target, q.type, [], c.length, 0, 0, "text has no words to look for.")
     tops = _tops(None if q.text_fields is None else set(q.text_fields))
     used = _union((node_fields(q.query_node), tops, sort_fields(q.sort_obj)))
     rows: List[Tuple[int, Optional[Dict[str, Any]]]] = []
@@ -632,9 +722,6 @@ def _search_text(q, c: Col) -> QueryResult:
         search.count = c.length  # 飛ばした塊の要素も数える
         if skip.made:
             c.base.files.signs.save()
-    for name, v in (("offset", q.offset), ("limit", q.limit)):
-        if v is not None and v < 0:
-            raise ValueError(f"{name} must be 0 or greater.")
     start, stop = q.offset or 0, None if q.limit is None else (q.offset or 0) + q.limit
     if q.sort_obj is None:
         page = [(rows[k][0], score) for k, score in search.ranked(stop)[start:stop]]
@@ -642,20 +729,24 @@ def _search_text(q, c: Col) -> QueryResult:
         ranked = [(rows[k][0], score, rows[k][1]) for k, score in search.ranked()]
         ranked = sorted(_sorted(q.sort_obj, ranked, lambda r: r[2]), key=lambda r: -r[1])
         page = [r[:2] for r in ranked[start:stop]]
-    return _result(q, c.length, bodies(c, [s for s, _ in page]), 0, len(rows), scores=[x for _, x in page])
+    out, cut = _rows(q, c, [s for s, _ in page])
+    return QueryResult(True, q.target, q.type, out, c.length, 0, len(rows), is_truncated=cut,
+                       next_offset=UtilResult.next_offset(q, len(out), len(rows)), scores=[x for _, x in page[:len(out)]])
 
 
 def _delete(tx: Tx, q: Query, c: Col, changed: List[str]) -> QueryResult:
     seqs = [s for s, _ in match(c, q.query_node, one=q.type == T.deleteOne, keep=False)]
     out: List[Dict[str, Any]] = []
+    cut = False
     if seqs:
         if q.return_data:
-            out = bodies(c, seqs)
-            if q.type == T.delete:
-                out = _sorted(q.sort_obj, out, lambda d: d)
+            if q.type == T.delete and q.sort_obj is not None:
+                out, cut = _limited(q, _sorted(q.sort_obj, bodies(c, seqs), lambda d: d))
+            else:
+                out, cut = _rows(q, c, seqs)
         tx.do("del", q.target, seqs)
         changed.append(q.target)
-    return QueryResult(True, q.target, q.type, out, c.length - len(seqs), len(seqs), len(seqs))
+    return QueryResult(True, q.target, q.type, out, c.length - len(seqs), len(seqs), len(seqs), is_truncated=cut)
 
 
 def _rewrite(tx: Tx, q: Query, c: Col, changed: List[str]) -> QueryResult:
@@ -725,12 +816,16 @@ def _rewrite(tx: Tx, q: Query, c: Col, changed: List[str]) -> QueryResult:
             out += done
     if count:
         changed.append(q.target)
-    return QueryResult(True, q.target, t, out, n, count, count)
+    out, cut = _limited(q, out)
+    return QueryResult(True, q.target, t, out, n, count, count, is_truncated=cut)
 
 
 # ---------------------------------------------------------------- 入口
-def run(view, q: Query, changed: List[str]) -> QueryResult:
-    """1つのクエリを実行する。changed には、内容が変わったコレクションの名前を加える。"""
+def run(view, q: Query, changed: List[str], permissions=None) -> QueryResult:
+    """
+    1つの許可されたクエリを実行する。changed には、内容が変わったコレクションの名前を加える。
+    permissions は、getSchema で返す範囲を決めるために使う。
+    """
     t = q.type
     if t in (T.addCsv, T.clearAddCsv):
         try:
@@ -740,11 +835,9 @@ def run(view, q: Query, changed: List[str]) -> QueryResult:
             return QueryResult(False, q.target, t, [], c.length if c is not None else 0, 0, 0, str(e))
         q = _copy_module.copy(q)
         q.add_data = items
-    r = _run(view, q, changed)
+    r = _run(view, q, changed) if t != T.getSchema else _get_schema(view, q, permissions)
     if t not in READ and r.is_success and q.must_affect_at_least_one and r.update_count == 0:
         n = r.db_length
-        if isinstance(t, X):
-            return _result(q, n, error="No data matched the condition (mustAffectAtLeastOne=True)")
         if t == T.merge:
             c = view.col(q.target) if q.target != q.merge_query_params.output else None
             n = c.length if c is not None else 0
@@ -757,7 +850,7 @@ def _run(view, q: Query, changed: List[str]) -> QueryResult:
     t = q.type
     if t in CREATE:
         return _add(view, q, changed)
-    if t == X.upsert:
+    if t == T.upsert:
         return _upsert(view, q, changed)
     if t == T.merge:
         r = _merge(view, q)
@@ -765,10 +858,6 @@ def _run(view, q: Query, changed: List[str]) -> QueryResult:
             changed.append(q.merge_query_params.output)
         return r
     c = view.col(q.target)
-    if isinstance(t, X):
-        if c is None:
-            return _result(q, 0, scores=[] if t == X.searchText else None)
-        return _search_text(q, c) if t == X.searchText else _patch(view, q, c.copy(), changed)
     if t == T.removeCollection:
         if c is not None:
             view.do("drop", q.target)
@@ -791,9 +880,11 @@ def _run(view, q: Query, changed: List[str]) -> QueryResult:
     if c is None:
         # 存在しないコレクションへのクエリの結果は、空のデータベースでの結果と同じ
         q = _copy_module.copy(q)
-        q.must_affect_at_least_one = False
+        q.must_affect_at_least_one = q.with_warnings = False
         return DeltaTraceDatabase().execute_query(q)
-    if t in (T.search, T.searchOne, T.getAll, T.update, T.updateOne, T.delete, T.deleteOne):
+    if t == T.searchText:
+        return _search_text(q, c)
+    if t in (T.search, T.searchOne, T.getAll, T.update, T.updateOne, T.delete, T.deleteOne, T.patch, T.patchOne):
         if t != T.getAll and q.query_node is None:
             if c.length:
                 raise AttributeError("query_node is required.")
@@ -806,10 +897,13 @@ def _run(view, q: Query, changed: List[str]) -> QueryResult:
         if page is None:
             name = "startAfter" if q.start_after is not None else "endBefore"
             return QueryResult(False, q.target, t, [], c.length, 0, 0, f"The item of {name} was not found")
-        return QueryResult(True, q.target, t, page, c.length, 0, len(rows))
+        out, cut = _rows(q, c, page)
+        return QueryResult(True, q.target, t, out, c.length, 0, len(rows), is_truncated=cut,
+                           next_offset=UtilResult.next_offset(q, len(out), len(rows)))
     if t == T.searchOne:
         rows = match(c, q.query_node, one=True)
-        return QueryResult(True, q.target, t, bodies(c, [s for s, _ in rows]), c.length, 0, len(rows))
+        out, cut = _rows(q, c, [s for s, _ in rows])
+        return QueryResult(True, q.target, t, out, c.length, 0, len(rows), is_truncated=cut)
     if t == T.getKeys:
         keys: Dict[str, None] = {}
         for _, ds in scan(c):
@@ -827,6 +921,110 @@ def _run(view, q: Query, changed: List[str]) -> QueryResult:
     c = c.copy()  # 変更の途中の状態を読まないよう、始めの状態を固定する
     if t in (T.update, T.updateOne):
         return _update(view, q, c, changed)
+    if t in (T.patch, T.patchOne):
+        return _patch(view, q, c, changed)
     if t in (T.delete, T.deleteOne):
         return _delete(view, q, c, changed)
     return _rewrite(view, q, c, changed)
+
+
+# ---------------------------------------------------------------- 警告
+def _named(q: Query) -> Optional[Set[str]]:
+    """警告のために調べる項目を、全て含む集まり。分からなければ None"""
+    out = {*(q.skip_duplicate_keys or ()), *(q.match_keys or ()), *(q.text_fields or ()), *(q.mask_fields or ()),
+           *(q.result_fields or ()), *(q.override_data or ()), *(q.template or ()), q.rename_before,
+           *(u.field for u in q.updates or ()), *(k for d in q.add_data or () for k in d),
+           *(j.local_key for j in q.joins or ()), *(g.field for g in q.group_by or ()),
+           *(f for a in q.aggregations or () for f in (a.field, *(a.fields or ())))} - {None}
+    if not all(isinstance(f, str) for f in out):
+        return None
+    out = _union((out, node_fields(q.query_node), sort_fields(q.sort_obj)))
+    return None if out is None else out | _tops(out)  # 「.」を含む名前の項目もある
+
+
+class _Raw:
+    """UtilWarning が調べる要素。名前が正しければ、始めの要素を読むだけで終わる。"""
+
+    def __init__(self, c: Col, q: Query):
+        self.c, self.q, self.first = c, q, True
+
+    @property
+    def raw(self) -> "_Raw":
+        return self
+
+    def __bool__(self) -> bool:
+        return self.c.length > 0
+
+    def __iter__(self) -> Iterator[Dict[str, Any]]:
+        # 1回目はクエリにある名前を探し、2回目（無い名前があったとき）は全ての名前を集める
+        fields = _named(self.q) if self.first else None
+        self.first = False
+        return (d for _, ds in scan(self.c, fields, True) for d in ds)
+
+
+def warnings(view, q: Query, permissions) -> List[Dict[str, Any]]:
+    """許可されたクエリの警告。実行する前に呼ぶ。"""
+    cols: Dict[str, Any] = dict.fromkeys(view.names)
+    c = view.col(q.target)
+    if c is not None:
+        cols[q.target] = _Raw(c, q)
+    return UtilWarning.check(q, cols, permissions)
+
+
+# ---------------------------------------------------------------- 試し実行
+def touched_names(queries: List[Query]) -> List[str]:
+    """クエリが変えうるコレクションの名前。順番は、インメモリ版の試し実行と同じ。"""
+    out: Dict[str, None] = {}
+    for q in queries:
+        out.update(dict.fromkeys([q.target, *(j.collection for j in q.joins or ())]))
+        if q.copy_to is not None:
+            out[q.copy_to] = None
+        m = q.merge_query_params
+        if m is not None:
+            out.update(dict.fromkeys([m.base, *m.source, m.output, *([m.serial_base] if m.serial_base is not None else [])]))
+    return list(out)
+
+
+def difference(tx: Tx, name: str, examples: int) -> Optional[Dict[str, Any]]:
+    """tx で起きた、1つのコレクションの違い。無ければ None"""
+    if name not in tx.cols:
+        return None
+    old, new = tx.state.cols.get(name), tx.cols[name]
+    count = {"added": 0, "changed": 0, "deleted": 0}
+    out: List[Dict[str, Any]] = []
+
+    def every(kind: str, c: Optional[Col]) -> None:
+        if c is None:
+            return
+        count[kind] += c.length
+        for _, ds in scan(c) if len(out) < examples else ():
+            out.extend({"before": d, "after": None} if kind == "deleted" else {"before": None, "after": d}
+                       for d in ds[:examples - len(out)])
+            if len(out) >= examples:
+                break
+
+    ops = [op for op in tx.ops if len(op) > 1 and op[1] == name and op[0] != "q"]
+    if old is None or new is None or any(op[0] == "clear" for op in ops):
+        every("deleted", old)
+        every("added", new)
+    else:
+        seqs: Set[int] = set()
+        for op in ops:
+            if op[0] in ("put", "edit", "del"):
+                seqs.update(range(op[2], op[2] + len(op[3])) if type(op[2]) is int else op[2])
+        order = sorted(seqs)
+        for i in range(0, len(order), BATCH):
+            part = order[i:i + BATCH]
+            x, y = read(old, part), read(new, part)
+            for s in part:
+                a, b = x.get(s), y.get(s)
+                kind = ("added" if a is None else "deleted" if b is None else
+                        None if DeltaTraceDatabase._is_same_item(a, b) else "changed")
+                if kind and (a is not None or b is not None):
+                    count[kind] += 1
+                    if len(out) < examples:
+                        out.append({"before": a, "after": b})
+    created, removed = old is None and new is not None, old is not None and new is None
+    if not any(count.values()) and not created and not removed:
+        return None
+    return {"collection": name, **count, "isCreated": created, "isRemoved": removed, "examples": out}

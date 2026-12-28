@@ -3,6 +3,12 @@ rem Windows PC check of the Dart version. Double-click this file.
 rem Flutter for Windows desktop must be installed. The result is saved in check_result.txt.
 setlocal
 cd /d "%~dp0"
+where flutter >nul 2>nul
+if errorlevel 1 (
+  echo Flutter was not found. Install Flutter for Windows desktop, and add it to PATH.
+  pause
+  exit /b 1
+)
 set OUT=%~dp0check_result.txt
 echo delta_trace_db_disk check > "%OUT%"
 ver >> "%OUT%"

@@ -12,7 +12,7 @@ Windows の Flutter Desktop アプリで使うことを想定しています。
 
 ## 必要なもの
 
-- Dart 3.8.1 以上（Flutter 3.32 以上）
+- Dart 3.8.1 以上（Flutter 3.32 以上）。試験をしたのは Dart 3.14 と Flutter 3.50.4 です
 - `delta_trace_db` 0.10.1 以上、0.11 未満
 
 動作の確認は Windows と Linux で行いました。macOS では試していません。
@@ -39,6 +39,8 @@ Git から直接取り込むときは、`path:` の代わりに次のように�
       path: dart
       ref: main
 ```
+
+`main` に入るまでは、`ref: dart-version` としてください。
 
 ## 使い方
 
@@ -259,6 +261,7 @@ dart compile exe benchmark/benchmark.dart -o bench.exe && ./bench.exe 100000 asy
 
 Windows の試験は、GitHub の Actions の「windows」で行います（`.github/workflows/windows.yml`）。
 手元の Windows では、リポジトリの直下の `check_windows.bat` をダブルクリックすると、試験をして `check_result.txt` に結果を書きます。
+Flutter の Windows 向けの開発環境（Visual Studio の C++ の部品と、Windows の開発者モード）が必要です。
 
 ファイル形式は [docs/FORMAT.md](../docs/FORMAT.md) にあります。
 

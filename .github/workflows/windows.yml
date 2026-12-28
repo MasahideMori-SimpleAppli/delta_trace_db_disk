@@ -51,7 +51,7 @@ jobs:
           dart pub get
           dart test
 
-      - name: Longer crash tests
+      - name: Longer crash and random tests
         if: success() || failure()
         working-directory: dart
         run: |

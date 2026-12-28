@@ -175,10 +175,24 @@ def test_commands_start_and_share_one_server(path):
     with pytest.raises(Exception, match="already open"):
         DeltaTraceDiskDatabase(path)
     assert dtdb(path, "stop") == ""
-    time.sleep(1)
-    with DeltaTraceDiskDatabase(path) as db:  # 止めた後は、普通に開ける
+    with DeltaTraceDiskDatabase(path) as db:  # 止めた後は、すぐに開ける
         assert db.verify() == [] and db.commit_id == 18
     assert "No server" in dtdb(path, "stop")
+
+
+def test_commands_right_after_stop_are_not_lost(path):
+    """終わりかけのサーバーにつながって、途中で切れることが無い。"""
+    n = 0
+    for i in range(3):
+        for _ in range(i + 1):
+            n += 1
+            assert dtdb(path, "save", "a", "{}", "--why", "x")["commit"] == n
+        ts = [threading.Thread(target=dtdb, args=(path, "stop")) for _ in range(2)]
+        ts[0].start()
+        n += 1
+        assert dtdb(path, "save", "a", "{}", "--why", "x")["commit"] == n  # 止めている最中
+        ts[0].join()
+        dtdb(path, "stop")
 
 
 def rpc(p, i, method, **params):
@@ -235,5 +249,6 @@ def test_a_server_inside_an_application(path):
             assert c.call("overview", {})[1] is False and c.call("save", {"collection": "a", "items": [{}], "why": "x"})[1] is True
             assert s.connections == 1
             c.close()
+            assert "Stop that application" in dtdb(path, "stop")
         assert not os.path.exists(socket_path(path))
         assert db.execute_query_object({"className": "HistoryQuery"}).is_success

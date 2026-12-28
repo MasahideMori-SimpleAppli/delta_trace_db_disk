@@ -127,10 +127,13 @@ def _serve(path: str, level: str, idle_exit: int) -> None:
     done = threading.Event()
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *_: done.set())
-    with DeltaTraceDiskDatabase(path) as db, LocalServer(db, level) as server:
-        while not done.wait(0.5) and not server.stop_requested.is_set():
-            if idle_exit and not server.connections and time.monotonic() - server.idle_since > idle_exit:
-                break
+    with DeltaTraceDiskDatabase(path) as db:
+        server = LocalServer(db, level)
+        server.stop_requested = done
+        with server:
+            while not done.wait(0.5):
+                if idle_exit and not server.connections and time.monotonic() - server.idle_since > idle_exit:
+                    break
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -145,10 +148,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         mcp = a.command == "mcp"
         hello = {"actor": name or ("ai" if mcp else getpass.getuser()), "level": a.level,
                  "actor_type": kind or ("ai" if mcp or name else "human"), "source": "mcp" if mcp else "command"}
-        client = Client(a.db, hello, start=a.command != "stop")
+        client = Client(a.db, hello)
         if a.command == "stop":
-            client.hello["stop"] = True
-            client.connect()
+            client.stop_server()
             return 0
         if mcp:
             bridge(client, bool(name))

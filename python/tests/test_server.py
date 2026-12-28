@@ -65,8 +65,10 @@ def test_a_session_of_work(call):
     assert [d["title"] for d in call("find", collection="notes", sort="title", fields=["title"])["items"]] == ["a", "b", "c"]
     assert call("find", collection="notes", condition={"type": "greaterThan", "field": "id", "value": 0})["hits"] == 2
     assert call("patch", collection="notes", where={"id": 1}, set={"o.x": 1}, append={"l": "x"}, why="追記") == {
-        "commit": 3, "changed": 1}
-    assert call("find", collection="notes", where={"id": 1})["items"] == [{"id": 1, "title": "b", "o": {"x": 1}, "l": ["x"]}]
+        "commit": 3, "changed": 1, "item": {"id": 1, "title": "b"}}
+    r = call("find", collection="notes", where={"id": 1})
+    assert r["items"] == [{"id": 1, "title": "b", "o": {"x": 1}, "l": ["x"]}]
+    assert (r["last_change"]["commit"], r["last_change"]["who"], r["last_change"]["why"]) == (3, "ann", "追記")
     h = call("history", collection="notes", where={"id": 0}, changes=True)["changes"]
     assert [(c["commit"], c["who"], c["why"]) for c in h] == [(2, "bob", "更新"), (1, "ann", "残す")]
     assert h[0]["changes"] == [{"collection": "notes", "id": 0, "changed": {"done": [None, True]}}]

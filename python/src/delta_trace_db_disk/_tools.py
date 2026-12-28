@@ -541,9 +541,12 @@ class Tools:
         node = self._target(args)
         name = args["collection"]
         note = self._new_fields(name, [u.field for u in ups if u.type is not F.remove_])
-        r = self._run(ExtraQuery.patch(name, node, ups, cause=self._cause(
+        r = self._run(ExtraQuery.patch(name, node, ups, return_data=not args.get("many"), cause=self._cause(
             s, args["why"], f"patch {name}: " + ", ".join(u.field for u in ups))))
-        return self._done({"changed": r.update_count, **({"note": note + " If so, undo this commit."} if note else {})})
+        # 番号を取り違えたときに気付けるよう、何を変えたのかが分かる短い見出しを返す
+        item = {k: clip(v, 60) for d in r.result[:1] for k, v in [
+            *[(k, v) for k, v in d.items() if k == "id"], *[(k, v) for k, v in d.items() if k != "id" and isinstance(v, str)][:1]]}
+        return self._done({"changed": r.update_count, **({"item": item} if item else {}), **({"note": note + " If so, undo this commit."} if note else {})})
 
     def _delete(self, args, s: Session) -> Dict[str, Any]:
         node = self._target(args)

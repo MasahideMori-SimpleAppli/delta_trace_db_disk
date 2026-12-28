@@ -295,7 +295,7 @@ class TextSearch:
         if limit is not None and limit * 10 < len(rows):
             rows = heapq.nsmallest(limit, rows)
         else:
-            rows.sort()
+            rows = sorted(rows)[:limit]
         return [(i, -x) for x, _, i in rows]
 
 

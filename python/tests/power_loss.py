@@ -22,9 +22,10 @@ import time
 from delta_trace_db import *
 
 import kill_processes as kp
-from delta_trace_db_disk import CorruptedError, DeltaTraceDiskDatabase, _compact, _engine, _files
+from delta_trace_db_disk import CorruptedError, DeltaTraceDiskDatabase, ExtraQuery, _compact, _engine, _files, _logindex, _signs, _state
 
 PAGE = 4096
+MODULES = (_files, _engine, _compact, _logindex, _signs)
 COMMITS = 90  # 61 回目からは、取り消しも行う
 
 
@@ -62,7 +63,7 @@ class Recorder:
     def open(self, path, flags, *a):
         with self.lock:
             fd = os.open(path, flags, *a)
-            self._opened(path, fd, False)
+            self._opened(path, fd, bool(flags & os.O_CREAT) and os.path.relpath(path, self.root) not in self.names)
             return fd
 
     def builtin_open(self, path, mode="r", *a, **k):
@@ -187,11 +188,12 @@ def record(root: str, r: random.Random, commits: int):
     path = os.path.join(root, "db")
     os.makedirs(path)
     rec = Recorder(path)
-    saved = [(m, k, getattr(m, k, None)) for m in (_files, _engine, _compact) for k in ("os", "open")]
-    for m in (_files, _engine, _compact):
+    saved = [(m, k, getattr(m, k, None)) for m in MODULES for k in ("os", "open")]
+    for m in MODULES:
         m.os, m.open = rec, rec.builtin_open
     _engine.PART_BYTES = r.choice([2000, 1 << 25])
     _engine.UNSYNCED_SECONDS = r.choice([.01, 1])
+    _state.BIG_ROW = r.choice([1, 4096])
     sync = r.random() < .7
 
     def reopen():
@@ -215,6 +217,8 @@ def record(root: str, r: random.Random, commits: int):
                 assert d.execute_query_object(kp.op(k)).is_success
                 rec.add("ack", k)
                 x = r.random()
+                if r.random() < .05:
+                    d.execute_query(ExtraQuery.search_text("c1", "あ"))
                 if x < .03:
                     d.create_savepoint()
                 elif x < .06 and not kp.undoes(k + 1):
@@ -280,6 +284,8 @@ def main(seed: int, seconds: float) -> None:
                         assert kp.content(d.to_dict()) == states[c], ("contents", c)
                         assert d.verify() == [], d.verify()
                         count["dropped bytes"] += d.stats()["dropped_bytes"] > 0
+                        if r.random() < .3:
+                            kp.check_caches(d)
                         d.execute_query(kp.B.add(target="c1", raw_add_data=[{"id": 1}]).build())
                 except (AssertionError, CorruptedError, OSError):
                     print("seed", seed, "at", at, events[max(at - 12, 0):at] and [

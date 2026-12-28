@@ -21,10 +21,11 @@ import time
 from delta_trace_db import *
 
 from delta_trace_db_disk import DeltaTraceDiskDatabase, DiskDatabaseError, EnumFieldUpdateType, ExtraQuery, \
-    FieldUpdate, UndoQuery, _engine, _files
+    FieldUpdate, HistoryQuery, UndoQuery, _engine, _files, _state
+from delta_trace_db_disk._state import Cache
 
 B = RawQueryBuilder
-POINTS = ["log_write", "log_written", "log_synced", "new_log", "frozen", "compact_mid", "compact_data",
+POINTS = ["log_write", "log_written", "log_synced", "new_log", "frozen", "log_indexed", "compact_mid", "compact_data",
           "compact_manifest", "before_install", "installed", "collected", "purge_pinned", "purge_mid", "torn", "random",
           "random", "random", "worker"]
 
@@ -85,6 +86,22 @@ class Model:
         return self.db.to_dict()
 
 
+def check_caches(d) -> None:
+    """目次と印は、いつ落ちても、答えを変えない。"""
+    c = d.commit_id
+    if "c1" in d.collection_names:
+        found = d.execute_query(ExtraQuery.search_text("c1", "あ")).hit_count
+        assert found == sum("あ" in x.get("t", "") for x in d.collection_to_dict("c1")["data"])
+    ask = lambda: [d.search_history(q).to_dict() for q in (
+        HistoryQuery("c1", item_node=FieldEquals("k", c - 3), with_changes=True), HistoryQuery(limit=5, with_changes=True))]
+    a = ask()
+    for n in os.listdir(d.path):
+        if n.endswith(".dtx"):
+            os.remove(os.path.join(d.path, n))
+    d._e._logs = Cache(100)
+    assert a == ask()
+
+
 def options(r):
     return {"compact_bytes": r.choice([3000, 20_000, 100_000])}
 
@@ -115,6 +132,7 @@ def child(path: str, seed: int, where: str) -> None:
 
         _files.fail_point = hit
     _engine.PART_BYTES = r.choice([2000, 1 << 25])
+    _state.BIG_ROW = r.choice([1, 4096])
     d = DeltaTraceDiskDatabase(path, compaction="process" if where in ("worker", "random") else "thread", **options(r))
     if "c1" not in d.list_indexes():
         d.create_index("c1", "g")  # 1回目の確定
@@ -139,6 +157,8 @@ def child(path: str, seed: int, where: str) -> None:
         try:
             if r.random() < .01:
                 d.create_savepoint()
+            if r.random() < .05:
+                d.execute_query(ExtraQuery.search_text("c1", "あ"))
             if not undoes(k + 1) and r.random() < (.2 if where.startswith("purge") else .003):
                 d.purge_history()
         except DiskDatabaseError:  # 整理用のプロセスが落ちた。本体は使い続けられる
@@ -184,6 +204,8 @@ def main(seed: int, seconds: float) -> None:
                 q = B.search(target="c1", query_node=FieldEquals("g", 3)).build()
                 assert c < 2 or d.execute_query(q).to_dict() == model.db.execute_query(q).to_dict()
                 count["dropped bytes"] += d.stats()["dropped_bytes"] > 0
+                if r.random() < .5:
+                    check_caches(d)
             left = [n for n in os.listdir(path) if n.endswith(".tmp")]
             assert not left, left
             count[where] += 1

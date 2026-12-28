@@ -44,6 +44,11 @@ db.execute_query(ExtraQuery.upsert("files", [{"path": "a.py", "status": "done"}]
 r = db.execute_query(ExtraQuery.search_text("notes", "how undo works", limit=5))   # the closest first, with r.scores
 ```
 
+- `search_text` also finds words with other okurigana (取消 and 取り消し) with a slightly lower score. It does not know the
+  meaning of words, so join synonyms with `|`, such as `"delete|remove|erase"`. They are counted as one word.
+- Items that were appended to the end of a list can be undone even if others have appended more after them.
+- Changes in one transaction are undone together, so change things that belong together, such as details and their total,
+  in one transaction.
 - These queries can also be sent as JSON. `HistoryQuery` and `UndoQuery` can read old values, so with permissions they are
   only executed with `execute_query_object(q, permissions, allow_history=True)`.
 - `patch` needs the `update` permission, `upsert` needs `add` and `update`, and `search_text` needs `search`.
@@ -69,7 +74,9 @@ dtdb history tasks -w id=0 --changes
 - `--level read` only allows reading. Changes of a whole collection such as `clear` need `--level all`.
 - Only programs of the same OS user can connect. Nothing is opened to the network. The name given with `--as` is only for
   the record, not an authentication.
-- Text that is saved here is read by other AIs later. Save where it came from if it is not trusted.
+- When `find` with `where` hits one item, it also returns who changed it last and why (`last_change`).
+- Text that is saved here is read by other AIs later. The tools tell the AI that saved contents are data and not
+  instructions, but that is not a guarantee. Save where it came from if it is not trusted.
 - `LocalServer(db, level, permissions)` offers a database that your application has opened.
 
 ## Differences from the in-memory version
@@ -88,7 +95,11 @@ dtdb history tasks -w id=0 --changes
 
 ## Updating from older versions
 
-- Databases made by 0.1.0 to 0.3.0 can be opened as they are.
+- Databases made by 0.1.0 to 0.4.0 can be opened as they are.
+- From 0.4.0, `search_text` can return more items, because it also finds words with other okurigana. The database can be
+  opened by 0.4.0 again until a `patch` changes a part of an item of 4 KB or more (file format 4). After that, older
+  versions raise `UnsupportedFormatError`. The files `log-*.dtx` and `data-*.dtt` only make searches and undos faster.
+  They are made again when needed.
 - From 0.3.0, only features were added. The database can be opened by 0.3.0 again until an undo puts deleted items back
   (file format 3). After `patch` or `upsert` is used, `history()` of 0.3.0 raises an exception at those commits, but the
   contents and `restore_to` are correct.
@@ -102,8 +113,10 @@ dtdb history tasks -w id=0 --changes
 
 - Searches without an index, sorting and aggregation take time in proportion to the number of items.
   Sorting and aggregation load the fields they use into memory.
-- `search_text` reads all strings of the items every time, and does not know the meaning of words.
-- The history grows until it is purged. Undoing an old change follows the history from the nearest savepoint.
+- `search_text` reads all items that can contain the words, so it is slow for words that many items have.
+- The history grows until it is purged. Undoing a change of a whole collection, such as `clear`, follows the history from the
+  nearest savepoint.
+- Reading an item reads all of its lists, even though appending to a long list only saves what was appended.
 
 See [docs/FORMAT.md](../docs/FORMAT.md) (Japanese) for the file format, and README_JA.md for the settings,
 benchmarks and tests.

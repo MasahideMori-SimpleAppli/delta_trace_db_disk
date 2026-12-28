@@ -13,7 +13,7 @@ from array import array
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from delta_trace_db_disk import _format as fmt
-from delta_trace_db_disk._files import write_file
+from delta_trace_db_disk._files import point, write_file
 from delta_trace_db_disk.errors import CorruptedError
 
 MAGIC = b"DTDBIDX1"
@@ -30,6 +30,7 @@ def index_name(n: int) -> str:
 def make_index(path: str, n: int, index: "LogIndex", log_size: int) -> None:
     p = os.path.join(path, index_name(n))
     write_file(p + ".tmp", index.encode(log_size))
+    point("log_indexed")
     os.replace(p + ".tmp", p)
 
 

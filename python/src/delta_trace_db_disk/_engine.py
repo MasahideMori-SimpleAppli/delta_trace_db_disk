@@ -383,9 +383,7 @@ class Engine:
             try:
                 info = self._run_worker({"path": self._dir, "last_log": last, "token": token, "full": full})
             except BaseException:
-                for n in os.listdir(self._dir):  # 途中まで書いたファイルを残さない
-                    if token in n:
-                        remove(self._p(n))
+                self._discard(token)
                 raise
             tmp = self._p(info["manifest"])
             m = fmt.decode_manifest(read_file(tmp))
@@ -403,7 +401,9 @@ class Engine:
                         self._set_row_limit()
                         self.pauses.append(time.perf_counter() - t)
                 except BaseException as e:
-                    if self.manifest is not m:  # 切り替わったかどうかが分からない。ファイルは消さずに止める
+                    if os.path.exists(tmp):  # 切り替わっていない。前のまま続けられる
+                        self._discard(token)
+                    elif self.manifest is not m:  # 切り替えの途中。ファイルは消さずに止める
                         self._broken = f"Compaction was interrupted. Open the database again: {e!r}"
                     raise
                 del old  # 大きな層の解放は、書き込みを止めずに行う
@@ -411,6 +411,12 @@ class Engine:
             self._retry_at = 0
             self.last_compaction = {"written_bytes": info["written"], "worker_seconds": info["seconds"],
                                     "total_seconds": time.perf_counter() - t0}
+
+    def _discard(self, token: str) -> None:
+        """使わないことになった整理の結果を消す。"""
+        for n in os.listdir(self._dir):
+            if token in n:
+                remove(self._p(n))
 
     def _freeze(self) -> Tuple[int, Dict[int, tuple]]:
         """ここまでのログを閉じ、新しいログへ切り替える。整理の対象になる層に印を付ける。"""

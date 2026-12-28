@@ -22,7 +22,7 @@
 どちらのパッケージも、Windows、macOS、Linux の全てで試験を通してから取り込みます。
 
 - **手元**: `python check.py` で、今の OS の試験をまとめて行います。`delta-trace-db` と `pytest`、Dart の試験には `dart` が要ります。
-  片方だけなら `python check.py python long` のように指定します。
+  片方だけなら `python check.py python` のように指定します。
 - **GitHub**: Actions の「tests」を選び、「Run workflow」でブランチを選んで動かします。1つの OS だけを選ぶこともできます。
   非公開のリポジトリでは無料枠を使い、macOS の1分は Linux の約10分、Windows の約6分に当たります。
   そのため、push では動きません。

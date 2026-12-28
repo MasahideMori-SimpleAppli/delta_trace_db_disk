@@ -110,6 +110,7 @@ def options(r):
 
 
 def child(path: str, seed: int, where: str) -> None:
+    logging.disable(logging.CRITICAL)
     r = random.Random(seed)
     die = lambda: os.kill(os.getpid(), KILL)
     if where == "torn":
@@ -211,6 +212,10 @@ def main(seed: int, seconds: float) -> None:
                 if r.random() < .5:
                     check_caches(d)
             left = [n for n in os.listdir(path) if n.endswith(".tmp")]
+            if left and os.name == "nt":  # 整理用のプロセスが終わりかけで、まだ開いていることがある。次に開いたときに消える
+                time.sleep(1)
+                DeltaTraceDiskDatabase(path, compaction="manual").close()
+                left = [n for n in os.listdir(path) if n.endswith(".tmp")]
             assert not left, left
             count[where] += 1
             count["kills"] += 1

@@ -200,6 +200,24 @@ def test_a_file_that_another_program_keeps_open(tmp_path):
         assert db.verify() == [] and not [n for n in os.listdir(p) if n.endswith(".tmp")]
 
 
+def test_a_compaction_that_could_not_be_installed(tmp_path, monkeypatch):
+    p = str(tmp_path / "db")
+    with DeltaTraceDiskDatabase(p, compaction="manual") as db:
+        add(db, 500)
+
+        def busy(*_):
+            raise PermissionError(13, "busy")
+
+        monkeypatch.setattr(_engine, "replace_file", busy)
+        with pytest.raises(PermissionError):
+            db.compact()
+        monkeypatch.undo()
+        assert not [n for n in os.listdir(p) if n.endswith((".tmp", ".dtc"))]
+        add(db, 5)  # 書き込みも整理も続けられる
+        db.compact()
+        assert db.verify() == [] and db.execute_query(B.count(target="c").build()).db_length == 505
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
 def test_macos_writes_through_the_cache_of_the_device(tmp_path):
     fd = os.open(tmp_path, os.O_RDONLY)

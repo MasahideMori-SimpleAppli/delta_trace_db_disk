@@ -2,15 +2,16 @@
 """
 Runs the tests of both packages. It works on Windows, macOS and Linux.
 
-    python check.py [python] [dart] [long] [bench]
+    python check.py [python] [dart] [short] [long] [bench]
 
-Without arguments, it runs python, dart and long.
+Without arguments, it runs everything except bench.
 
-- python: the tests of the Python package. delta-trace-db and pytest must be installed.
-- dart: the tests of the Dart package. The dart command must be on PATH.
-- long: longer tests with killed processes, power losses and random queries, for the packages that are tested,
-  and the tests that use the same database from both packages.
-- bench: the benchmarks.
+- python: only the Python package. delta-trace-db and pytest must be installed.
+- dart: only the Dart package. The dart command must be on PATH.
+- short: only the normal tests.
+- long: only the longer tests with killed processes, power losses and random queries, and the tests that use the same
+  database from both packages.
+- bench: only the benchmarks.
 """
 import os
 import platform
@@ -44,8 +45,10 @@ def together(jobs):
 
 def main(parts):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    if not parts - {"long", "bench"}:
-        parts |= {"python", "dart", *([] if parts else ["long"])}
+    if not parts & {"python", "dart"}:
+        parts |= {"python", "dart"}
+    if not parts & {"short", "long", "bench"}:
+        parts |= {"short", "long"}
     py, dart = "python" in parts, shutil.which("dart") if "dart" in parts else None
     if "dart" in parts and dart is None:
         sys.exit("The dart command was not found.")
@@ -55,10 +58,11 @@ def main(parts):
         exe = lambda name: os.path.join(tmp, name + ".exe")
         if dart:
             run("dart pub get", [dart, "pub", "get"], DART)
-        if py:
+        if py and "short" in parts:
             run("python tests", pytest, PYTHON)
-        if dart:
+        if dart and "short" in parts:
             run("dart tests", [dart, "test", "-r", "failures-only"], DART)
+        if dart and parts & {"long", "bench"}:
             for name, path in (("kill", "test/kill_processes.dart"), ("random", "test/random_queries.dart"),
                                ("driver", "test/cross/driver.dart"), ("bench", "benchmark/benchmark.dart")):
                 run(f"dart compile {name}", [dart, "compile", "exe", path, "-o", exe(name)], DART)

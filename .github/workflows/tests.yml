@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.os && inputs.os != 'all' && format('["{0}"]', inputs.os) || '["windows-2025"]') }}
+        os: ${{ fromJSON(inputs.os && inputs.os != 'all' && format('["{0}"]', inputs.os) || '["ubuntu-24.04","windows-2025","macos-15"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     defaults:
@@ -66,11 +66,11 @@ jobs:
 
       - name: Tests
         if: success() || failure()
-        run: python check.py python dart long
+        run: python check.py
 
       - name: Benchmark
         if: success() || failure()
-        run: python check.py python dart bench
+        run: python check.py bench
 
       # 時計の細かさなどが、新しい版と違う
       - name: Tests on the oldest Python
@@ -81,7 +81,7 @@ jobs:
       - if: (success() || failure()) && runner.os != 'macOS'
         run: |
           python -m pip install --quiet --disable-pip-version-check pytest==9.2.0 ./python
-          python check.py python
+          python check.py python short
 
   flutter:
     if: inputs.flutter

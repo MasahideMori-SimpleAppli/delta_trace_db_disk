@@ -251,11 +251,15 @@ def record(root: str, r: random.Random, commits: int):
                     bad = kp.B.rename_field(target="c1", rename_before="none", rename_after="n").build()
                     assert not d.execute_query_object(TransactionQuery([q, bad])).is_success
             except Abandoned:
+                died = True
+            else:
+                died = False
+            if died:
                 _files.fail_point = None
-                d._e.close = lambda: None
                 d._e.closed = True
                 while d._e._running:
                     time.sleep(.001)
+                os.close(d._e._fd)
                 d._e._dirlock.release()
                 k, d = d.commit_id, reopen()
                 assert k <= d.commit_id <= k + 1

@@ -11,9 +11,14 @@ import threading
 import zlib
 from typing import Dict, Optional, Set, Tuple
 
-MAGIC = b"DTDBTXT1"
+MAGIC = b"DTDBTXT2"
 _REC = struct.Struct("<QII")  # 塊の位置, 大きさ, CRC
 LIMIT = 256 << 20  # メモリに持つ印の大きさの上限。超えたら、それ以上は作らない
+
+
+def _crc(off: int, mark: bytes) -> int:
+    """塊の位置と大きさも含めた CRC"""
+    return zlib.crc32(mark, zlib.crc32(struct.pack("<QI", off, len(mark))))
 
 
 def sign_name(data_name: str) -> str:
@@ -41,7 +46,7 @@ class Signs:
             while pos and pos + _REC.size <= len(b):
                 off, n, crc = _REC.unpack_from(b, pos)
                 mark = b[pos + _REC.size:pos + _REC.size + n]
-                if len(mark) != n or zlib.crc32(mark) != crc or n & (n - 1) or not n:
+                if len(mark) != n or _crc(off, mark) != crc or n & (n - 1) or not n:
                     break
                 d[off] = mark
                 self.size += n
@@ -76,7 +81,7 @@ class Signs:
                 parts = [] if end else [MAGIC]
                 for off in sorted(o for p, o in new if p == path):
                     mark = self._files[path][off]
-                    parts += [_REC.pack(off, len(mark), zlib.crc32(mark)), mark]
+                    parts += [_REC.pack(off, len(mark), _crc(off, mark)), mark]
                 data = b"".join(parts)
                 try:
                     fd = os.open(sign_name(path), os.O_RDWR | os.O_CREAT, 0o644)

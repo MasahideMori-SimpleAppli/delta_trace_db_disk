@@ -33,7 +33,9 @@ def items(db, target="c"):
 
 
 def file_of(path, start, last=True):
-    return os.path.join(path, sorted(n for n in os.listdir(path) if n.startswith(start))[-1 if last else 0])
+    """start で始まるファイル。速くするためだけのファイル（.dtx と .dtt）は、壊れても中身に関係しないので除く。"""
+    return os.path.join(path, sorted(n for n in os.listdir(path) if n.startswith(start)
+                                     and not n.endswith((".dtx", ".dtt")))[-1 if last else 0])
 
 
 # ---------------------------------------------------------------- 開く、閉じる

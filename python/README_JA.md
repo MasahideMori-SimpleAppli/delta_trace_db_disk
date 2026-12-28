@@ -151,7 +151,7 @@ db.backup("/backup/small", history=False)        # 今の内容だけ
 ### 状態の確認
 
 ```python
-db.verify()  # 全てのファイルを検査し、問題の一覧を返す
+db.verify()  # 全てのファイル（作り直せる .dtx と .dtt を除く）を検査し、問題の一覧を返す
 db.stats()   # ファイルの大きさ、整理の状況、開いたときに捨てた書きかけの大きさ
 ```
 

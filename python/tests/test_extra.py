@@ -2,6 +2,7 @@
 """delta_trace_db に無い機能: patch、upsert、searchText、履歴の検索、取り消し。"""
 import json
 import random
+import shutil
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -538,6 +539,33 @@ def test_blocks_without_the_words_are_skipped(tmp_path):
         assert q().scores == [1.0] and q(query_node=FieldLessThan("id", 5)).hit_count == 0
         db.purge_history()
         assert not list(path.glob("*.dtt"))
+
+
+def test_a_damaged_sidecar_does_not_change_the_results(tmp_path):
+    """.dtx と .dtt のどのビットが反転しても、見つけて捨てる。"""
+    r, path, copy = random.Random(3), tmp_path / "db", tmp_path / "copy"
+    answers = lambda d: [d.search_history(HistoryQuery("c", item_node=FieldEquals("id", 3), with_changes=True)).to_dict(),
+                         [d.execute_query(ExtraQuery.search_text("c", s)).to_dict() for s in ("量子", "無い")]]
+    with DeltaTraceDiskDatabase(path, compaction="manual", sync=False) as db:
+        add(db, *[{"t": f"記録 {i}" + ("量子" if i == 1500 else ""), "n": 0} for i in range(2000)])
+        for i in range(60):
+            patch(db, FieldEquals("id", i % 6), FieldUpdate(F.increment_, "n", 1))
+            if i % 30 == 29:
+                db.compact()
+        want = answers(db)
+        assert answers(db) == want
+    names = [p.name for p in path.iterdir() if p.suffix in (".dtx", ".dtt")]
+    assert {n[-4:] for n in names} == {".dtx", ".dtt"}
+    for i in range(80):
+        shutil.rmtree(copy, ignore_errors=True)
+        shutil.copytree(path, copy)
+        p = copy / names[i % len(names)]
+        b = bytearray(p.read_bytes())
+        pos = r.randrange(min(len(b), 40) if i % 2 else len(b))  # 見出しは念入りに
+        b[pos] ^= 1 << r.randrange(8)
+        p.write_bytes(b)
+        with DeltaTraceDiskDatabase(copy, compaction="manual", sync=False) as db:
+            assert answers(db) == want, (p.name, pos)
 
 
 def test_last_change(db):

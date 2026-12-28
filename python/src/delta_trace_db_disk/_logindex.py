@@ -16,8 +16,15 @@ from delta_trace_db_disk import _format as fmt
 from delta_trace_db_disk._files import point, write_file
 from delta_trace_db_disk.errors import CorruptedError
 
-MAGIC = b"DTDBIDX1"
+MAGIC = b"DTDBIDX2"
 _HEAD = struct.Struct("<8sII")  # 目印, CRC, 見出しの長さ
+
+
+def _crc(n: int, body) -> int:
+    """見出しの長さも含めた CRC"""
+    return zlib.crc32(body, zlib.crc32(struct.pack("<I", n)))
+
+
 PUT, DEL, EDIT = 0, 1, 2
 _KINDS = {"put": PUT, "back": PUT, "del": DEL, "edit": EDIT}
 MANY = 64  # 1つの操作がこれより多くの要素を書いたら、範囲だけを持ち、必要なときにログを読む
@@ -157,7 +164,7 @@ class LogIndex:
                              add(fmt.encode_json([x.many, x.special]))]
         head = fmt.encode_json(h)
         body = head + b"".join(parts)
-        return _HEAD.pack(MAGIC, zlib.crc32(body), len(head)) + body
+        return _HEAD.pack(MAGIC, _crc(len(head), body), len(head)) + body
 
     @classmethod
     def load(cls, path: str, log_size: int) -> Optional["LogIndex"]:
@@ -171,7 +178,7 @@ class LogIndex:
             return None
         magic, crc, n = _HEAD.unpack_from(b)
         body = memoryview(b)[_HEAD.size:]
-        if magic != MAGIC or zlib.crc32(body) != crc:
+        if magic != MAGIC or _crc(n, body) != crc:
             return None
         h = fmt.decode_json(bytes(body[:n]))
         if h["size"] != log_size:

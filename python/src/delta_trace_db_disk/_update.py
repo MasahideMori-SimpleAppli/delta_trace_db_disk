@@ -188,7 +188,7 @@ def apply_updates(item: Dict[str, Any], updates: List[FieldUpdate], copy) -> Tup
 
 
 def apply_edits(item: Dict[str, Any], edits: List[list]) -> Dict[str, Any]:
-    """ログに残した変更を、もう一度行う。item を書き換える。途中のマップが無いか null なら、空のマップを作る。"""
+    """ログに残した変更を、もう一度行う。item を書き換え、edits の値も使い回す。途中のマップが無いか null なら、空のマップを作る。"""
     for path, how, *v in edits:
         d = item
         for k in path[:-1]:
@@ -196,7 +196,7 @@ def apply_edits(item: Dict[str, Any], edits: List[list]) -> Dict[str, Any]:
                 d[k] = {}
             d = d[k]
         if how == "append":
-            d[path[-1]] = d[path[-1]] + v[0]
+            d[path[-1]].extend(v[0])
         elif how == "set":
             d[path[-1]] = v[0]
         elif how == "remove":

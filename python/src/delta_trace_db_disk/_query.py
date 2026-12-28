@@ -8,6 +8,7 @@ view は、読み取り用に固定した状態（Snapshot）か、書き込み�
 """
 import copy as _copy_module
 import functools
+import time
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from delta_trace_db import CsvFormatError, DeltaTraceDatabase, EnumQueryType as T, EnumValueType, MultiSort, Query, \
@@ -560,6 +561,48 @@ def _result(q, length: int, rows=(), updated: int = 0, hit: int = 0, error: Opti
     return ExtraQueryResult(error is None, q.target, q.type, list(rows), length, updated, hit, error, scores=scores)
 
 
+def _texts(ds: List[Dict[str, Any]], fields: Optional[List[str]] = None) -> List[str]:
+    """要素ごとの、探す対象の文字列。"""
+    out = []
+    for d in ds:
+        texts: List[str] = []
+        if fields is None:
+            _text.collect_text(d, texts)
+        else:
+            for f in fields:
+                _text.collect_text(UtilField.get_nested_field_value(d, f), texts)
+        out.append("\n".join(texts))
+    return out
+
+
+class _Skip:
+    """言葉があり得ない塊を見分ける。印の無い塊には、検索の時間が2倍を超えない範囲で、印を付けていく。"""
+
+    def __init__(self, files, words):
+        self.files = files
+        self.words = words
+        self.start = time.perf_counter()
+        self.spent = 0.0
+        self.made = False
+
+    def _may(self, ref) -> bool:
+        signs = self.files.signs
+        path = self.files[ref[0]].path
+        mark = signs.get(path, ref[1])
+        if mark is None:
+            t = time.perf_counter()
+            if signs.full or self.spent > (t - self.start) / 2 + 0.01:
+                return True
+            mark = _text.signature(_text.normalize_all(_texts(self.files.block(ref).dicts()))[1])
+            signs.put(path, ref[1], mark)
+            self.made = True
+            self.spent += time.perf_counter() - t
+        return _text.may_match(self.words, mark)
+
+    def __call__(self, ref) -> bool:
+        return not any([self._may(r) for r in (ref, *ref[7])])
+
+
 def _search_text(q, c: Col) -> QueryResult:
     """言葉で探す。点は、条件に合う全ての要素の中での珍しさで決まる。"""
     search = _text.TextSearch(q.text)
@@ -567,35 +610,39 @@ def _search_text(q, c: Col) -> QueryResult:
         return _result(q, c.length, error="text has no words to look for.")
     tops = _tops(None if q.text_fields is None else set(q.text_fields))
     used = _union((node_fields(q.query_node), tops, sort_fields(q.sort_obj)))
-    rows: List[Tuple[int, Dict[str, Any]]] = []
+    rows: List[Tuple[int, Optional[Dict[str, Any]]]] = []
     ev = q.query_node.evaluate if q.query_node is not None else None
     keep = _tops(sort_fields(q.sort_obj))
     seqs = candidates(c, q.query_node)
-    for ss, ds in scan(c, _tops(used)) if seqs is None else _batches(c, seqs, _tops(used)):
+    skip = None
+    if seqs is None:
+        if ev is None and c.base.files is not None and c.base.files.signs is not None:
+            skip = _Skip(c.base.files, search.words)
+        source = scan(c, _tops(used), skip=skip)
+    else:
+        source = _batches(c, seqs, _tops(used))
+    for ss, ds in source:
         if ev is not None:
             hit = [(s, d) for s, d in zip(ss, ds) if ev(d)]
             ss, ds = [s for s, _ in hit], [d for _, d in hit]
-        docs = []
-        for d in ds:
-            texts: List[str] = []
-            for v in d.values() if q.text_fields is None else (
-                    UtilField.get_nested_field_value(d, f) for f in q.text_fields):
-                _text.collect_text(v, texts)
-            docs.append("\n".join(texts))
-        for i in search.add(docs):
-            d = ds[i]
-            rows.append((ss[i], d if keep is None else {k: d[k] for k in keep if k in d}))
-    ranked = [(rows[k][0], score, rows[k][1]) for k, score in search.ranked()]
-    if q.sort_obj is not None:  # 点が同じものだけを並べ替える
-        ranked = sorted(_sorted(q.sort_obj, ranked, lambda r: r[2]), key=lambda r: -r[1])
-    n = len(ranked)
+        for i in search.add(_texts(ds, q.text_fields))[0]:
+            rows.append((ss[i], None if q.sort_obj is None else ds[i] if keep is None else {
+                k: ds[i][k] for k in keep if k in ds[i]}))
+    if skip is not None:
+        search.count = c.length  # 飛ばした塊の要素も数える
+        if skip.made:
+            c.base.files.signs.save()
     for name, v in (("offset", q.offset), ("limit", q.limit)):
         if v is not None and v < 0:
             raise ValueError(f"{name} must be 0 or greater.")
-    page = ranked[q.offset or 0:]
-    if q.limit is not None:
-        page = page[:q.limit]
-    return _result(q, c.length, bodies(c, [s for s, _, _ in page]), 0, n, scores=[x for _, x, _ in page])
+    start, stop = q.offset or 0, None if q.limit is None else (q.offset or 0) + q.limit
+    if q.sort_obj is None:
+        page = [(rows[k][0], score) for k, score in search.ranked(stop)[start:stop]]
+    else:  # 点が同じものだけを並べ替える
+        ranked = [(rows[k][0], score, rows[k][1]) for k, score in search.ranked()]
+        ranked = sorted(_sorted(q.sort_obj, ranked, lambda r: r[2]), key=lambda r: -r[1])
+        page = [r[:2] for r in ranked[start:stop]]
+    return _result(q, c.length, bodies(c, [s for s, _ in page]), 0, len(rows), scores=[x for _, x in page])
 
 
 def _delete(tx: Tx, q: Query, c: Col, changed: List[str]) -> QueryResult:

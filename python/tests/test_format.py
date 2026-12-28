@@ -19,7 +19,7 @@ def text(v):
     return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
 
 
-@pytest.fixture(params=["", "_non_finite", "_undo"])  # 形式の版は 1、2、3
+@pytest.fixture(params=["", "_non_finite", "_undo", "_edit"])  # 形式の版は 1、2、3、4
 def name(request):
     return request.param
 

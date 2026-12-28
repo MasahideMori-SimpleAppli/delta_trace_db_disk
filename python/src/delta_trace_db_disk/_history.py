@@ -478,10 +478,14 @@ class _ItemTracker:
         wait.update(x.commit_of(m[0]) for m in t.many if m[1] == EDIT)
         f, size = self.past.logs[i][2:]
         pos, step, n = x.frames[0], 8 << 20, len(self.must)
+        number = self.must[-1:].isdigit()
         while pos < size:  # 値が書かれている所を探す
             b = f.read(pos, min(step, size - pos))
             j = b.find(self.must)
             while j >= 0:
+                if number and b[j + n:j + n + 1].isdigit():  # 5 を探すときの 57
+                    j = b.find(self.must, j + n)
+                    continue
                 k = bisect.bisect_right(x.frames, pos + j)
                 wait.add(x.first + k - 1)
                 if k == len(x.frames):
@@ -529,6 +533,11 @@ def _word_filter(w: _text.Word) -> Optional[Callable[[bytes, bytes], bool]]:
     Cause の JSON（そのままと、小文字にしたもの）を見て、その言葉が無いと言い切れるときに False を返す関数。
     JSON を読む前に、ほとんどの確定を除くため。書き方が1通りに決まらない言葉なら None
     """
+    if isinstance(w, _text.Group):
+        return None
+    if w.kanji:  # 取消と取り消し
+        need = [k.encode() for k in w.kanji]
+        return lambda raw, low: all([k in raw for k in need])
     t = w.stem or w.text
     b = t.encode()
     if t.isascii():
@@ -579,8 +588,7 @@ def _search(engine, q: HistoryQuery, names: Set[str]) -> HistoryResult:
                 texts: List[str] = [c["what"], c["why"], c["from"]]
                 _text.collect_text(c.get("context"), texts)
                 doc = _text.normalize("\n".join(texts))
-                # 英数字は名前や番号のことが多いので、似ているだけのものは含めない
-                if not all(w.text in doc if w.text.isascii() else w.match(doc) for w in words):
+                if not all(w.strict(doc) for w in words):
                     continue
             return True
         return False
@@ -645,6 +653,17 @@ def _search(engine, q: HistoryQuery, names: Set[str]) -> HistoryResult:
                 for b, a, s in items[:q.max_changes]]
         out.append(d)
     return HistoryResult(True, out, more)
+
+
+def last_change(engine, name: str, node) -> Optional[Dict[str, Any]]:
+    """条件に合う、ただ1つの要素を最後に変えた確定。履歴に無いか、1つに決まらなければ None"""
+    c = engine.snapshot([name]).get(name)
+    found = qr.match(c, node, keep=False) if c is not None else []
+    if len(found) != 1:
+        return None
+    past = Past(engine)
+    n = past.last_touch(name, found[0][0], past.oldest, frozenset()) if past.logs else None
+    return past.info(n).entry() if n else None
 
 
 # ---------------------------------------------------------------- 過去の中身
@@ -785,10 +804,16 @@ def _same_contents(a: Optional[Col], b: Optional[Col], again: bool) -> bool:
 _NONE = object()
 
 
+def _extends(a: List[Any], b: List[Any]) -> bool:
+    """b が、a の末尾に加えただけのものか。"""
+    return len(a) <= len(b) and _same({"v": a}, {"v": b[:len(a)]})
+
+
 def merge_back(x: Dict[str, Any], y: Dict[str, Any], c: Dict[str, Any], path: str, bad: List[str]) -> Dict[str, Any]:
     """
     c（今）から、x（前）→ y（後）の変更だけを元に戻したものを返す。
     y の後に変わった項目は戻せないので、名前を bad に加える。マップは中の項目ごとに、それ以外は値ごとに比べる。
+    リストの末尾への追加だけは、後からさらに加わっていても戻せる。
     """
     out = dict(c)
     for k in {**y, **x}:
@@ -802,6 +827,10 @@ def merge_back(x: Dict[str, Any], y: Dict[str, Any], c: Dict[str, Any], path: st
                 out[k] = a
         elif type(a) is dict and type(b) is dict and type(now) is dict:
             out[k] = merge_back(a, b, now, f"{path}{k}.", bad)
+        elif (a is _NONE or type(a) in (list, type(None))) and type(b) is list and type(now) is list and _extends(
+                a or [] if a is not _NONE else [], b) and _extends(b, now):
+            # リストの末尾に加えただけなら、その後に加わったものを残して、加えたものだけを除ける
+            out[k] = now[:len(a) if type(a) is list else 0] + now[len(b):]
         elif not (now is a or now is not _NONE and a is not _NONE and _same({"v": now}, {"v": a})):
             bad.append(path + k)
     return out

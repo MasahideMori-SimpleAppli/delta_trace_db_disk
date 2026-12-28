@@ -141,8 +141,9 @@ class Cache:
 class Files:
     """番号からデータファイルを得る。名前が消えた後も読めるよう、最初に全て開いておく。"""
 
-    def __init__(self, files: Dict[int, Any], blocks: Cache, indexes: Cache):
+    def __init__(self, files: Dict[int, Any], blocks: Cache, indexes: Cache, signs=None):
         self.open = files
+        self.signs = signs
         self._blocks = blocks
         self._indexes = indexes
 
@@ -287,14 +288,23 @@ def overlay(seqs, ds, hit: Dict[int, Any]) -> List[Tuple[int, Dict[str, Any]]]:
     return out
 
 
-def scan(col: Col, fields=None, exact=False) -> Iterator[Tuple[List[int], List[Dict[str, Any]]]]:
-    """追加した順に、(番号の列, 辞書の列) を塊ごとに返す。"""
+def scan(col: Col, fields=None, exact=False, skip=None) -> Iterator[Tuple[List[int], List[Dict[str, Any]]]]:
+    """
+    追加した順に、(番号の列, 辞書の列) を塊ごとに返す。
+    skip(塊) が True を返した塊は読まず、その範囲の、後から変わった要素だけを返す。
+    """
     rows = merged_rows(col.layers) if col.layers else {}
     keys = sorted(rows)
     k = 0
     files = col.base.files
     for ref in col.base.blocks:
         e = bisect.bisect_right(keys, ref[5], k)
+        if skip is not None and skip(ref):
+            part = [s for s in keys[k:e] if rows[s] is not None]
+            k = e
+            if part:
+                yield part, [load_row(rows[s]) for s in part]
+            continue
         seqs, ds = patched(files, ref, fields, exact)
         if e > k:
             done = overlay(seqs, ds, {s: rows[s] for s in keys[k:e]})

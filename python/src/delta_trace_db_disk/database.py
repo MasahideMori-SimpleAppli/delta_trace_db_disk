@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Union
 
 from delta_trace_db import Cause, Collection, DeltaTraceDatabase, EnumQueryType, Permission, Query, QueryExecutionResult, \
     QueryResult, TransactionQuery, TransactionQueryResult, UtilQuery
+from delta_trace_db.query.nodes.query_node import QueryNode
 
 from delta_trace_db_disk import _history, _query as qr
 from delta_trace_db_disk._engine import Engine
@@ -699,6 +700,24 @@ class DeltaTraceDiskDatabase:
                 if d.get("query", {}).get("className") == "TransactionQuery":
                     d["query"]["queries"] = [i for i in d["query"]["queries"] if i["target"] == q.target]
         return r
+
+    def last_change(self, target: str, node: QueryNode) -> Optional[Dict[str, Any]]:
+        """
+        (en) Returns the last commit that changed the only item that matches the condition,
+        in the form of HistoryResult.commits. None if there is no such item, two or more items
+        match, or the commit is no longer in the history.
+
+        (ja) 条件に合うただ1つの要素を、最後に変えた確定を、HistoryResult.commits の要素の形で返します。
+        合う要素が無いか2つ以上のとき、または履歴に残っていないときは None です。
+
+        Parameters
+        ----------
+        target : str
+            The collection.
+        node : QueryNode
+            The condition.
+        """
+        return _history.last_change(self._e, target, node)
 
     def undo(self, q: UndoQuery, collection_permissions: Optional[Dict[str, Permission]] = None,
              allow_history: bool = False) -> UndoResult:

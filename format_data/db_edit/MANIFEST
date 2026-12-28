@@ -1,0 +1,2 @@
+DTDBMAN1 d69638fe
+{"format":4,"id":"6ac4b7d26f984f899b9715179c7a05cd","commit":4,"at":"2026-12-28T03:40:43.729674+00:00","log":3,"next_cid":2,"next_file":3,"indexes":{"c":["v"]},"files":{"1":"data-00000001-84624b5e2f0f.dtc","2":"data-00000002-e67bdb5d2994.dtc"},"cols":[{"id":1,"name":"c","serial":0,"next":4,"length":3,"indexes":["v"],"blocks":[[2,0,8078,4287210679,1,3,3,[]]],"runs":{"v":[{"n":3,"heads":[0],"blocks":[[1,8063,17,1810543696]]},{"n":1,"heads":[7],"blocks":[[2,8078,9,3867922792]]}]}}]}

@@ -4,6 +4,7 @@ docs/FORMAT.md だけを元にした、読み取り専用の実装例。delta_tr
 
     python format_data/read.py <フォルダ>      今の中身を expected.json と同じ形で出力する
 """
+import copy
 import json
 import os
 import struct
@@ -46,7 +47,7 @@ def read_manifest(path):
         b = f.read()
     check(b[:9] == b"DTDBMAN1 " and int(b[9:17], 16) == zlib.crc32(b[18:]), "MANIFEST")
     m = json.loads(b[18:])
-    check(m["format"] in (1, 2, 3), "format")
+    check(m["format"] in (1, 2, 3, 4), "format")
     return m
 
 
@@ -183,6 +184,13 @@ class Reader:
                     pos += n
                     if add:
                         c["next"] = max(c["next"], s + 1)
+            elif t == "edit":
+                rows = self.cols[op[1]]["rows"]
+                for s, n in zip(op[2], op[3]):
+                    rows[s] = copy.deepcopy(rows[s])  # copy で複製したコレクションと共有している
+                    for path, how, *value in json.loads(data[pos:pos + n]):
+                        edit(rows[s], path, how, *map(number, value))
+                    pos += n
             elif t == "del":
                 for s in op[2]:
                     del self.cols[op[1]]["rows"][s]
@@ -194,7 +202,7 @@ class Reader:
             elif t == "noindex":
                 self.indexes[op[1]].remove(op[2])
             elif t == "format":
-                check(op[1] in (1, 2, 3), "format")
+                check(op[1] in (1, 2, 3, 4), "format")
             else:
                 check(t == "q", f"ops: {t}")
         check(pos == len(data), "要素の長さ")
@@ -203,6 +211,20 @@ class Reader:
         return {"commit": self.commit, "indexes": {k: v for k, v in self.indexes.items() if v}, "collections": {
             k: {"className": "Collection", "version": "17", "data": [saved(d) for d in c["rows"].values()], "serialNum": c["serial"]}
             for k, c in self.cols.items()}}
+
+
+def edit(d, path, how, value=None):
+    for k in path[:-1]:
+        if d.get(k) is None:
+            d[k] = {}
+        d = d[k]
+    if how == "set":
+        d[path[-1]] = value
+    elif how == "append":
+        d[path[-1]] = d[path[-1]] + value
+    else:
+        check(how == "remove", "edit")
+        del d[path[-1]]
 
 
 def key(v):

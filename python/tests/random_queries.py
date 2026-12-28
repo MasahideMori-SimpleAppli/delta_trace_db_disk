@@ -28,7 +28,8 @@ FIELDS = ["a", "b", "o.x", "o.y.z", "id", "s"]
 NAN, INF = float("nan"), float("inf")
 VALUES = [None, True, False, 0, 1, 1.0, 2, 3.5, -1, "", "a", "ab", "abc", "森", "1", "10.50", "2025-01-02T03:04:05Z",
           "2025-01-02", 2 ** 60, [1, 2], [True, 2], {"k": 1}, {"k": True}, "true", "null", "😀", "\uff21", "x" * 70, "x" * 70 + "y", 1e300, -0.0, "a\"\\\n",
-          NAN, INF, -INF, [NAN, 1], [INF], {"k": -INF}, 1e16, 1e-7, 1.7976931348623157e308, {"$float": "x"}, "$float"]
+          NAN, INF, -INF, [NAN, 1], [INF], {"k": -INF}, 1e16, 1e-7, 1.7976931348623157e308, {"$float": "x"}, "$float",
+          "取消", "取り消しの森", "サーバ", "サーバー ABC"]
 TYPES = [EnumValueType.auto_] * 6 + list(EnumValueType)
 
 

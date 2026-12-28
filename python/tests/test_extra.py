@@ -185,7 +185,8 @@ def test_normalize_all_is_the_same_as_normalize():
     chars = "aBİß　Ａｚ！～ァヶヴヵサーバｻﾊﾞﾟﾞｰぱ漢々\0\n😀éÉ"
     for _ in range(3000):
         docs = ["".join(r.choice(chars[r.randrange(3) * 8:]) for _ in range(r.randrange(8))) for _ in range(r.randrange(1, 6))]
-        assert _text.normalize_all(docs) == [_text.normalize(d) for d in docs]
+        one = [_text.normalize(d) for d in docs]
+        assert _text.normalize_all(docs) == (one, "\0".join(one))
 
 
 # ---------------------------------------------------------------- 履歴の検索
@@ -395,6 +396,158 @@ def test_permissions_of_the_extra_queries(db):
     db.execute_query_object(TransactionQuery([B.add(target="c", raw_add_data=[{}]).build(), B.add(target="secret", raw_add_data=[{}]).build()]))
     assert "secret" not in json.dumps(db.execute_query_object(HistoryQuery("c"), P(T.search), allow_history=True).to_dict())
     assert not ok(UndoQuery(db.commit_id), T.search, T.delete, h=True)
+
+
+# ---------------------------------------------------------------- 0.5.0 で直した弱い点
+def test_only_the_changed_part_of_a_large_item_is_written(tmp_path):
+    rows = [{"n": i, "t": "あ" * 10} for i in range(2000)]
+    with DeltaTraceDiskDatabase(tmp_path / "db", compaction="manual") as db:
+        add(db, {"rows": rows, "v": 0}, {"rows": [], "v": 0})
+        db.create_index("c", "v")
+        patch(db, FieldEquals("id", 1), FieldUpdate(F.append_, "rows", values=[1]))
+        db.compact()
+        assert db._e.manifest["format"] == 1  # 小さな要素は、これまでの形で書く
+        size = db.stats()["log_bytes"]
+        for i in range(50):
+            r = patch(db, FieldEquals("v", i), FieldUpdate(F.append_, "rows", values=[{"n": i}]), FieldUpdate(F.increment_, "v", 1),
+                      cause=cause(), return_data=True)
+            assert r.update_count == (2 if i == 0 else 2) and len(r.result[0]["rows"]) == 2001 + i
+            r.result[0]["rows"].clear()  # 返したものを書き換えられても、影響しない
+        assert db.stats()["log_bytes"] - size < 50 * 1500
+        want = [{"id": 0, "rows": rows + [{"n": i} for i in range(50)], "v": 50},
+                {"id": 1, "rows": [1] + [{"n": i} for i in range(50)], "v": 50}]
+        assert data(db) == want and db.verify() == []
+    with DeltaTraceDiskDatabase(tmp_path / "db", compaction="manual") as db:
+        assert data(db) == want
+        n = db.commit_id
+        c = db.search_history(HistoryQuery("c", item_node=FieldEquals("id", 0), with_changes=True, limit=1)).commits[0]
+        assert c["changes"][0]["after"] == want[0] and c["operations"][0]["updated"] == 2
+        assert len(c["changes"][0]["before"]["rows"]) == 2049
+        assert db.undo(UndoQuery(n - 10)).conflict_count == 2  # v は、後の確定も変えている
+        patch(db, FieldEquals("id", 0), FieldUpdate(F.append_, "rows", values=["x"]))
+        patch(db, FieldEquals("id", 0), FieldUpdate(F.append_, "rows", values=["y"]))
+        assert db.undo(UndoQuery(n + 1)).is_success  # 後から加わったものは残る
+        want[0]["rows"].append("y")
+        assert data(db) == want
+        db.restore_to(tmp_path / "r", commit_id=n - 25)
+        db.compact(full=True)
+        assert data(db) == want and db._e.manifest["format"] == 4
+        assert db.execute_query(B.search(target="c", query_node=FieldEquals("v", 50)).build()).hit_count == 2
+    with DeltaTraceDiskDatabase(tmp_path / "r") as db:
+        assert len(data(db)[0]["rows"]) == 2025
+
+
+def test_a_large_item_is_rewritten_when_the_changes_grow(tmp_path):
+    """変更を重ね続けても、読む手間が増え続けない。"""
+    with DeltaTraceDiskDatabase(tmp_path / "db", compaction="manual", sync=False) as db:
+        add(db, {"rows": ["x" * 100] * 50})
+        for i in range(300):
+            patch(db, FieldEquals("id", 0), FieldUpdate(F.append_, "rows", values=["y" * 50]))
+            v = db._e.state.cols["c"].layers[-1].rows[1]
+            assert type(v) is bytes or v.extra <= v.size
+        assert data(db)[0]["rows"] == ["x" * 100] * 50 + ["y" * 50] * 300
+
+
+def test_undo_of_an_append_keeps_what_was_appended_later(db):
+    add(db, {"l": [1]}, {"n": None})
+    a = db.execute_query(ExtraQuery.patch("c", FieldGreaterThanOrEqual("id", 0), [FieldUpdate(F.append_, "l", values=[2, 3])])) and db.commit_id
+    patch(db, FieldGreaterThanOrEqual("id", 0), FieldUpdate(F.append_, "l", values=[4]))
+    b = db.commit_id
+    assert db.undo(UndoQuery(a)).is_success
+    assert [d["l"] for d in data(db)] == [[1, 4], [4]]
+    patch(db, FieldEquals("id", 0), FieldUpdate(F.set_, "l", [0, 1, 4]))
+    r = db.undo(UndoQuery(b))
+    assert not r.is_success and [c["fields"] for c in r.conflicts] == [["l"], ["l"]]  # 加えた所より前が変わっている
+
+
+def _history_answers(db):
+    out = [db.search_history(HistoryQuery("c", item_node=FieldEquals("id", i), with_changes=True)).to_dict() for i in (0, 7, 19)]
+    out.append(db.search_history(HistoryQuery(limit=5, with_changes=True, before_commit=40)).to_dict())
+    return out + [db.search_history(HistoryQuery(commit_id=n, with_changes=True)).to_dict() for n in (1, 2, 30, 60)]
+
+
+def test_history_is_the_same_without_the_index_of_the_log(tmp_path):
+    """目次は控えなので、無くても、壊れていても、答えは同じ。無ければ、次の整理で作る。"""
+    path = tmp_path / "db"
+    with DeltaTraceDiskDatabase(path, compaction="manual") as db:
+        add(db, *[{"n": 0} for _ in range(100)])
+        for i in range(80):
+            patch(db, FieldEquals("id", i % 20), FieldUpdate(F.increment_, "n", 1), cause=cause(f"{i} 回目"))
+            if i % 25 == 24:
+                db.compact()
+        want = _history_answers(db)
+        assert want[1]["commits"][0]["changes"] == [{"target": "c", "before": {"id": 7, "n": 3}, "after": {"id": 7, "n": 4}}]
+    names = sorted(p.name for p in path.glob("*.dtx"))
+    assert names == ["log-00000001.dtx", "log-00000002.dtx", "log-00000003.dtx"]
+    (path / names[0]).unlink()
+    (path / names[1]).write_bytes(b"x" * 50)
+    (path / names[2]).write_bytes((path / names[2]).read_bytes()[:-1])
+    with DeltaTraceDiskDatabase(path, compaction="manual") as db:
+        assert _history_answers(db) == want
+        patch(db, FieldEquals("id", 0), FieldUpdate(F.increment_, "n", 1))
+        db.compact()
+        assert (path / names[0]).exists()
+        db.purge_history()
+        assert not [p for p in path.glob("*.dtx") if p.name <= "log-00000004.dtx"]
+
+
+def test_loose_search_ignores_okurigana_and_long_vowels(db):
+    add(db, {"t": "取り消しの手順"}, {"t": "予約の取消"}, {"t": "打合せの記録"}, {"t": "サーバの設定"}, {"t": "消しゴム"}, {"t": "無関係"})
+    find = lambda s: [d["id"] for d in db.execute_query(ExtraQuery.search_text("c", s)).result]
+    assert find("取消") == [1, 0] and find("取り消し")[:2] == [0, 1] and find("打ち合わせ")[0] == 2 and find("サーバー") == [3]
+    r = db.execute_query(ExtraQuery.search_text("c", "undo|取消|キャンセル"))
+    assert [d["id"] for d in r.result] == [1, 0] and r.scores == [1.0, 0.9]
+    db.execute_query(ExtraQuery.patch("c", FieldEquals("id", 5), [FieldUpdate(F.set_, "x", 1)], cause=cause("undo を直した")))
+    assert len(db.search_history(HistoryQuery(text="取消|undo")).commits) == 1
+    assert not db.search_history(HistoryQuery(text="取消|redo")).commits
+
+
+def test_the_signs_of_blocks_do_not_change_the_results():
+    r = random.Random(2)
+    chars = "取り消し打合せ見直すサーバーab1 。森"
+    make = lambda n: "".join(r.choice(chars) for _ in range(r.randrange(n)))
+    skipped = 0
+    for _ in range(3000):
+        docs = [make(12) for _ in range(r.randrange(1, 4))]
+        ws = _text.words("|".join(make(6) for _ in range(r.randrange(1, 3))) + " " + make(6))
+        one, joined = _text.normalize_all(docs)
+        for w in ws:
+            m = [w.match(d) for d in one]
+            assert (w.match_all(one, joined) or [0.0] * len(one)) == m
+            assert not any(m) or _text.may_match([w], _text.signature(joined))
+            skipped += not _text.may_match([w], _text.signature(joined))
+    assert skipped > 1000
+
+
+def test_blocks_without_the_words_are_skipped(tmp_path):
+    path = tmp_path / "db"
+    with DeltaTraceDiskDatabase(path, compaction="manual") as db:
+        add(db, *[{"t": f"記録 {i}" + ("量子" if i == 2500 else "")} for i in range(5000)])
+        db.compact()
+        q = lambda s="量子", **k: db.execute_query(ExtraQuery.search_text("c", s, **k))
+        first = q()
+        assert [d["id"] for d in first.result] == [2500] and list(path.glob("*.dtt"))
+        patch(db, FieldEquals("id", 10), FieldUpdate(F.set_, "t", "量子"))  # 飛ばす塊の中の、後からの変更
+        patch(db, FieldEquals("id", 2500), FieldUpdate(F.set_, "t", "無い"))
+        assert [d["id"] for d in q().result] == [10]
+        db.compact()
+        assert [d["id"] for d in q().result] == [10] and q(text_fields=["x"]).hit_count == 0
+    for p in path.glob("*.dtt"):
+        p.write_bytes(p.read_bytes()[:-3])
+    with DeltaTraceDiskDatabase(path, compaction="manual") as db:
+        assert q().scores == [1.0] and q(query_node=FieldLessThan("id", 5)).hit_count == 0
+        db.purge_history()
+        assert not list(path.glob("*.dtt"))
+
+
+def test_last_change(db):
+    add(db, {"a": 1}, {"a": 1})
+    assert patch(db, FieldEquals("id", 1), FieldUpdate(F.set_, "a", 2), cause=cause("直した", "bob")).is_success
+    c = db.last_change("c", FieldEquals("id", 1))
+    assert c["commitId"] == 2 and c["cause"]["who"]["id"] == "bob" and db.last_change("c", FieldEquals("id", 0))["commitId"] == 1
+    assert db.last_change("c", FieldGreaterThan("id", -1)) is None and db.last_change("none", FieldEquals("id", 1)) is None
+    db.purge_history()
+    assert db.last_change("c", FieldEquals("id", 1)) is None
 
 
 # ---------------------------------------------------------------- 古い版との関係

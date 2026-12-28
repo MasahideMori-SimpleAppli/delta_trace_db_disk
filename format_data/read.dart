@@ -62,6 +62,28 @@ dynamic saved(dynamic v) {
   return v is List ? [for (final x in v) saved(x)] : v;
 }
 
+dynamic copyOf(dynamic v) {
+  if (v is Map) {
+    return <String, dynamic>{for (final e in v.entries) e.key: copyOf(e.value)};
+  }
+  return v is List ? [for (final x in v) copyOf(x)] : v;
+}
+
+void edit(Map d, List path, String how, dynamic value) {
+  for (final k in path.take(path.length - 1)) {
+    d = d[k] ??= <String, dynamic>{};
+  }
+  final k = path.last;
+  if (how == 'set') {
+    d[k] = value;
+  } else if (how == 'append') {
+    d[k] = [...d[k], ...value];
+  } else {
+    check(how == 'remove' && d.containsKey(k), 'edit');
+    d.remove(k);
+  }
+}
+
 class Col {
   final Map<int, dynamic> rows;
   int serial;
@@ -84,7 +106,7 @@ class Reader {
     check(int.parse(ascii.decode(cut(b, 9, 8)), radix: 16) == crc32(body),
         'MANIFEST CRC');
     manifest = json(body);
-    check(const [1, 2, 3].contains(manifest['format']), 'format');
+    check(const [1, 2, 3, 4].contains(manifest['format']), 'format');
     commit = manifest['commit'];
     indexes = manifest['indexes'];
     (manifest['files'] as Map).forEach((k, name) {
@@ -186,7 +208,7 @@ class Reader {
         case 'q':
           break;
         case 'format':
-          check(op[1] <= 3, 'format');
+          check(op[1] <= 4, 'format');
         case 'new':
           cols[op[2]] = Col({}, 0);
         case 'drop':
@@ -215,6 +237,16 @@ class Reader {
             final int seq = op[2] is int ? op[2] + i : op[2][i];
             final int n = op[3][i];
             cols[op[1]]!.rows[seq] = item(json(cut(rows, pos, n)));
+            pos += n;
+          }
+        case 'edit':
+          final m = cols[op[1]]!.rows;
+          for (var i = 0; i < (op[3] as List).length; i++) {
+            final int seq = op[2][i], n = op[3][i];
+            m[seq] = copyOf(m[seq]); // copy で複製したコレクションと共有している
+            for (final e in json(cut(rows, pos, n))) {
+              edit(m[seq], e[0], e[1], e.length > 2 ? number(e[2]) : null);
+            }
             pos += n;
           }
         case 'del':

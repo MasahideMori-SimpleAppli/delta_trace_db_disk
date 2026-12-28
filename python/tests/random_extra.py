@@ -33,7 +33,8 @@ WHOLE = {"clear", "clearAdd", "clearAddCsv", "removeCollection", "renameField", 
          "copyCollection", "import_dict"}
 KEEP = {"update", "updateOne", "renameField", "conformToTemplate", "mask", "patch", "patchOne"}
 NAMES = ["c1", "c2", "c3", "c4", "c5", "m1", "m2"]
-WORDS = ["森", "abc", "ab", "a", "x", "true", "2025-01", "Ａ", "森 abc", "1", "ア", "zz"]
+WORDS = ["森", "abc", "ab", "a", "x", "true", "2025-01", "Ａ", "森 abc", "1", "ア", "zz", "取消", "取り消し", "サーバー", "abc|森", "取消|x サーバ",
+         "取り消しの森", "10.50|無い"]
 rq_decode = UtilNonFinite.decode_map
 
 
@@ -239,7 +240,12 @@ class Model:
                     for v in d.values() if q.text_fields is None else [
                             UtilField.get_nested_field_value(d, f) for f in q.text_fields]:
                         _text.collect_text(v, out)
-                    if s.add(["\n".join(out)]):
+                    doc = _text.normalize("\n".join(out))
+                    m = tuple(w.match(doc) for w in s.words)  # まとめて調べる処理や、塊の印は使わない
+                    s.count += 1
+                    if any(m):
+                        s.found.append((m, len(doc)))
+                        s.df = [n + (x >= 0.9) for n, x in zip(s.df, m)]
                         found.append(d)
             ranked = [(found[i], x) for i, x in s.ranked()]
             if q.sort_obj is not None:

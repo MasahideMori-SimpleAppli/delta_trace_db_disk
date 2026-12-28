@@ -24,6 +24,7 @@ from delta_trace_db_disk._files import DirectoryLock, ReadFile, give_way, point,
     write_file
 from delta_trace_db_disk._format import IndexRun
 from delta_trace_db_disk._logindex import LogIndex, index_name
+from delta_trace_db_disk._signs import Signs
 from delta_trace_db_disk._state import Base, Cache, Col, Files, Layer, Located, State, Tx
 from delta_trace_db_disk.errors import CorruptedError, DiskDatabaseError, WriteFailedError
 
@@ -32,7 +33,7 @@ PART_BYTES = 32 << 20
 COMPACT_ROWS = 10_000  # ログの中の要素は塊より走査が遅いので、小さくても数が多ければ整理する
 LOG_INDEXES = 200  # メモリに持つ、ログの目次の数
 UNSYNCED_SECONDS = 1.0  # sync=False でも、これより長くは書き切りを先延ばしにしない
-_NAMES = re.compile(r"(MANIFEST|LOCK|log-\d{8}\.dt[lx]|data-\d{8}-[0-9a-f]+\.dtc|savepoint-\d+\.dts)$")
+_NAMES = re.compile(r"(MANIFEST|LOCK|log-\d{8}\.dt[lx]|data-\d{8}-[0-9a-f]+\.dt[ct]|savepoint-\d+\.dts)$")
 _TEMP = re.compile(r"(MANIFEST\.[0-9a-f]+\.tmp|.*\.dtc\.tmp|.*\.dts\.tmp|.*\.dtx\.tmp)$")
 _WORKER = ("import sys,json;a=json.loads(sys.stdin.readline());sys.path[:]=a.pop('sys_path');"
            "from delta_trace_db_disk._compact import main;main(a)")
@@ -62,6 +63,7 @@ class Engine:
         self._running = False
         self._proc: Optional[subprocess.Popen] = None
         self._broken: Optional[str] = None
+        self._signs = Signs()
         self._ilock = threading.Lock()
         self._logs = Cache(LOG_INDEXES)
         self._tail: Tuple[int, LogIndex] = (0, LogIndex())  # 書いている途中のログの目次。履歴を使うときに続きを加える
@@ -157,7 +159,7 @@ class Engine:
             except FileNotFoundError:
                 raise CorruptedError(f"{name} is missing.") from None
         self._open_files = {f.path: f for f in opened.values()}
-        return Files(opened, self._blocks, self._indexes)
+        return Files(opened, self._blocks, self._indexes, self._signs)
 
     def _set_row_limit(self) -> None:
         self._row_limit = max(COMPACT_ROWS, sum(c.length for c in self.state.cols.values()) // 20)
@@ -505,11 +507,12 @@ class Engine:
         first = min(m["log"] for m in sps)
         for n in os.listdir(self.path):
             old_log = n.startswith("log-") and _NAMES.match(n) and int(n[4:12]) < first
-            if n.startswith("data-") and n not in keep or old_log or _TEMP.match(n):
+            if n.startswith("data-") and n.replace(".dtt", ".dtc") not in keep or old_log or _TEMP.match(n):
                 try:
                     os.remove(self._p(n))
                 except FileNotFoundError:
                     pass
+                self._signs.forget(self._p(n))
         point("collected")
 
     def create_savepoint(self) -> int:

@@ -60,6 +60,9 @@ def main(items, commits):
                 "notes", [{"id": 5, "n": 1}], ["id"], cause=cause(1))), 50)[0]
             out["upsert 1 item (no index)"] = ms(lambda: db.execute_query(ExtraQuery.upsert(
                 "notes", [{"id": -1, "title": "x"}], ["title"], cause=cause(1))), 3)[0]
+            # 最初の数回は、塊の目印を作りながら探す
+            first = [ms(lambda: db.execute_query(ExtraQuery.search_text("notes", "サーバー", limit=10)), 1)[0] for _ in range(9)]
+            out["searchText, 1 word, the first 9"] = first
             out["searchText, 1 word"] = ms(lambda: db.execute_query(ExtraQuery.search_text("notes", "サーバー", limit=10)))[0]
             out["searchText, a sentence"] = ms(lambda: db.execute_query(ExtraQuery.search_text(
                 "notes", "試験の失敗と timeout の原因", ["title", "body"], limit=10)))[0]

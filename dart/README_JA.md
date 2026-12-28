@@ -169,6 +169,13 @@ await db.purgeHistory();               // 全ての履歴を削除し、消し�
 クエリに `cause` を付けておくと、変更の理由が履歴に残ります。個人情報を消すときは、クエリで消した後に、引数なしの
 `purgeHistory()` を呼んでください。それまでは、履歴の中に元の値が残っています。
 
+**`HistoryQuery` と `UndoQuery` は、ディスク保存版だけの機能です。** メモリ版（`delta_trace_db`）には、クラスも、同じことをする機能も
+ありません。履歴を持たないためです。2026-12-28 の時点での整理で、当面はディスク保存版だけで持ちます。
+メモリ版の `executeQueryObject` に渡すと、`Unsupported query class` の例外になります。
+
+このパッケージを使わず、`delta_trace_db` だけを使うアプリから、ディスク保存版のサーバーへ送るときは、JSON を自分で作り、
+結果も JSON のまま読みます。書き方は [python/README_JA.md](../python/README_JA.md) の「変更理由の検索と、1回の変更の取り消し」にあります。
+
 ### 一部だけの更新、あれば更新・なければ追加、ゆるい検索
 
 `delta_trace_db` 0.10.1 に無いクエリです。`Query` と同じように実行でき、トランザクションにも入れられます。
@@ -212,6 +219,7 @@ await db.stats();  // ファイルの大きさ、整理の状況、開いたと�
 
 ## メモリ版との違い
 
+- 変更理由の検索（`HistoryQuery`）と、1回の変更だけの取り消し（`UndoQuery`）は、メモリ版には無い機能です。
 - 結果は全て `Future` です。コマンドラインのツールなど、止まってもよい所では、同期で使える `DeltaTraceDiskDatabaseSync` もあります。
 - 結果の中身は写しです。書き換えても、データベースは変わりません。
 - `collection()`、`raw`、`findCollection()`、`fromDict()`、`clone()` はありません。中身を直接書き換える手段が無いためです。
@@ -277,6 +285,12 @@ dart compile exe benchmark/benchmark.dart -o bench.exe && ./bench.exe 100000 asy
 Windows の試験は、GitHub の Actions の「windows」で行います（`.github/workflows/windows.yml`）。
 手元の Windows では、リポジトリの直下の `check_windows.bat` をダブルクリックすると、試験をして `check_result.txt` に結果を書きます。
 Flutter の Windows 向けの開発環境（Visual Studio の C++ の部品と、Windows の開発者モード）が必要です。
+
+`delta_trace_db` の新しい版に合わせるときは、次のように分けてください。
+
+- `HistoryQuery`、`HistoryResult`、`UndoQuery`、`UndoResult` は、**消さずに残します。** 当面、本体には入れず、ディスク保存版だけで持つと
+  決めたものです（2026-12-28）。
+- `ExtraQuery` と `FieldUpdate`（`patch`、`patchOne`、`upsert`、`searchText`）は、本体に同じものが入ったら、本体のものに替えます。
 
 ファイル形式は [docs/FORMAT.md](../docs/FORMAT.md) にあります。
 

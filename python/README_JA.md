@@ -107,11 +107,30 @@ if not r.is_success:
 - 消した要素は元の順番に戻りますが、`serial_key` の連番は戻しません。
 - 削除した履歴の中の確定は、検索も取り消しもできません。
 
+**この2つは、ディスク保存版だけの機能です。** インメモリ版（`delta_trace_db`）には、`HistoryQuery` と `UndoQuery` のクラスも、
+同じことをする機能もありません。履歴を持たないためです。2026-12-28 の時点での整理で、当面はディスク保存版だけで持ちます。
+インメモリ版に送ると、`Unsupported query class` の例外になります。
+
 クライアントから JSON でも送れます。権限を渡した場合は、履歴には変更前の値が残っているので、許可を別に付けたときだけ動きます。
 
 ```python
 db.execute_query_object(json_from_client, collection_permissions=permissions, allow_history=True)
 ```
+
+インメモリ版のパッケージだけを使うクライアントにはクラスが無いので、JSON を自分で作って送ります。省いた項目は既定値になります。
+`itemNode` と `cause` には、`delta_trace_db` の条件と `Cause` を `to_dict()`（Dart では `toDict()`）したものを、そのまま入れられます。
+
+```json
+{"className": "HistoryQuery", "target": "tasks", "itemNode": {"type": "equals_", "field": "id", "value": 3, "vType": "auto_"},
+ "text": "索引", "withChanges": true, "limit": 10}
+```
+
+```json
+{"className": "UndoQuery", "commitId": 1200}
+```
+
+結果も JSON のまま読んでください。`QueryExecutionResult.from_dict` では復元できません。成功したかは `isSuccess`、
+見つかった確定は `commits`、取り消しで断られた理由は `errorMessage` と `conflicts` にあります。
 
 ### 一部だけの更新、あれば更新・なければ追加、ゆるい検索
 
@@ -272,6 +291,7 @@ NaN か無限大を保存するまでは、0.2.0 に戻して開くこともで�
 
 ## インメモリ版との違い
 
+- 変更理由の検索（`HistoryQuery`）と、1回の変更だけの取り消し（`UndoQuery`）は、インメモリ版には無い機能です。
 - **開けるのは1つのプロセスだけです。** 複数のワーカーで動かすサーバーでは、データベースを開く役を1つに決めてください。
   1つのプロセスの中では、複数のスレッドから使えます。`fork` する場合は、その後で開いてください。
 - 保存できない値は失敗になります。64ビットを超える整数と、文字列でないキーです。
@@ -374,6 +394,12 @@ AIのために加えた機能の速さです（`bench/bench_extra.py`、0.5.0。
     python bench/bench.py 100000
     python bench/bench_extra.py 100000 20000      # 件数、確定の回数
     python bench/bench_weak_points.py text 100000 # 他に append と history。0.4.0 と比べるときは PYTHONPATH を替える
+
+`delta_trace_db` の新しい版に合わせるときは、次のように分けてください。
+
+- `HistoryQuery`、`HistoryResult`、`UndoQuery`、`UndoResult` は、**消さずに残します。** 当面、本体には入れず、ディスク保存版だけで持つと
+  決めたものです（2026-12-28）。
+- `ExtraQuery` と `FieldUpdate`（`patch`、`patchOne`、`upsert`、`searchText`）は、本体に同じものが入ったら、本体のものに替えます。
 
 ファイル形式は [docs/FORMAT.md](../docs/FORMAT.md) にあります。
 

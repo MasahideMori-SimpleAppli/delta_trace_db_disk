@@ -2,6 +2,8 @@
 ///
 /// patch、patchOne、upsert、searchText は、Query の新しい種類。
 /// HistoryQuery と UndoQuery は、履歴を扱う別のクラス。JSON の形は Python 版と同じ。
+/// 当面はディスク保存版だけの機能で、delta_trace_db には入れない（2026-12-28 に決定）。
+/// delta_trace_db の新しい版に合わせるときも、消さずに残す。
 /// delta_trace_db に同じ種類が入ったら、ExtraQuery は不要になる。
 library;
 

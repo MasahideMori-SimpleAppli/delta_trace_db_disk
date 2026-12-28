@@ -51,8 +51,12 @@ r = db.execute_query(ExtraQuery.search_text("notes", "how undo works", limit=5))
   in one transaction.
 - These queries can also be sent as JSON. `HistoryQuery` and `UndoQuery` can read old values, so with permissions they are
   only executed with `execute_query_object(q, permissions, allow_history=True)`.
+- `HistoryQuery` and `UndoQuery` only exist in the disk-based version. `delta-trace-db` has neither the classes nor the
+  feature, because it does not keep a history, and raises `ValueError` (`Unsupported query class`) for them. This is the
+  current plan as of December 2026.
 - `patch` needs the `update` permission, `upsert` needs `add` and `update`, and `search_text` needs `search`.
-- `delta-trace-db` 0.10.1 does not know these types. A client that uses it has to write and read them as JSON.
+- `delta-trace-db` 0.10.1 does not know these types. A client that uses it has to write and read them as JSON,
+  such as `{"className": "UndoQuery", "commitId": 1200}`. Omitted keys have their default values.
 
 ## For AIs: MCP and the command
 
@@ -81,6 +85,7 @@ dtdb history tasks -w id=0 --changes
 
 ## Differences from the in-memory version
 
+- `HistoryQuery` and `UndoQuery` are features that the in-memory version does not have.
 - Only one process can open a database. It can be used from multiple threads.
 - Integers beyond 64 bits and keys that are not strings cannot be saved. Such a query fails.
 - A map such as `{"$float": "NaN"}` is saved as the number, in the same way as when the in-memory version is saved and loaded.

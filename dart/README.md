@@ -10,6 +10,7 @@ applications on Windows.
 - Reading, writing and searching are done in another isolate, so the screen does not freeze.
 - A change is on the disk when the query returns a successful result.
 - The history is kept. You can restore any past point, or undo only one commit.
+  Searching the history (`HistoryQuery`) and undoing one commit (`UndoQuery`) are features that `delta_trace_db` does not have.
 - The files are the same as those of the Python version (0.5.0). Either can open and continue a database made by the other.
 - No other database or native library is used.
 

@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math';
 
 import 'package:delta_trace_db/delta_trace_db.dart';
 import 'package:delta_trace_db_disk/delta_trace_db_disk.dart';

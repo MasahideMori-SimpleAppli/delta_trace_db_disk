@@ -1,0 +1,342 @@
+# delta_trace_db_disk
+
+[delta_trace_db](https://pypi.org/project/delta-trace-db/) と同じクエリを実行できる、ディスク保存型のデータベースです。
+サーバーで使うことを想定しています。
+
+- クエリ、結果、権限の確認、集計、CSV、マージは `delta_trace_db` と同じです。クライアントの変更は要りません。
+- 保存の仕組みは全て自前です。他のデータベースは使わず、依存パッケージは `delta-trace-db` だけです。
+- クエリが成功を返した時点で、変更はディスクに保存されています。
+- 履歴が残り、過去のどの時点の内容にも復元できます。
+- AIが作業の記録に使うための機能があります。変更理由の検索、1回の変更だけの取り消し、一部だけの更新、ゆるい検索、
+  MCPサーバーとコマンドです。
+
+## 必要なもの
+
+- Python 3.12 以上（Linux、macOS）。Windows は未対応です。
+- `delta-trace-db` 0.10.1 以上、0.11 未満（0.10.1 で確認）
+
+## 使い方
+
+```python
+from delta_trace_db import *
+from delta_trace_db_disk import DeltaTraceDiskDatabase
+
+with DeltaTraceDiskDatabase("/var/lib/myapp/db") as db:  # フォルダ。無ければ作成する
+    db.execute_query(QueryBuilder.add(target="users", add_data=[...], serial_key="id").build())
+    r = db.execute_query(RawQueryBuilder.search(target="users", query_node=FieldEquals("age", 30)).build())
+```
+
+サーバーでは、今までどおりクライアントから受け取った JSON を渡します。
+
+```python
+result = db.execute_query_object(json_from_client, collection_permissions=permissions)
+return result.to_dict()
+```
+
+### インメモリ版からの移行
+
+```python
+db.import_dict(memory_db.to_dict())  # to_dict() を保存した JSON でも同じ
+memory_db = db.to_memory()           # 逆方向
+db.export_file("backup.json")        # 全体をメモリに載せずに、to_dict() と同じ JSON を書き出す
+```
+
+### 索引
+
+よく検索する項目に索引を作ると、`==`、`<`、`<=`、`>`、`>=`、`FieldIn`（`auto_` の比較）が速くなります。結果は変わりません。
+
+```python
+db.create_index("users", "id")
+db.create_index("users", "address.city")
+db.list_indexes()
+db.drop_index("users", "id")
+```
+
+### 重複を飛ばす追加
+
+`skip_duplicate_keys` を指定した追加では、同じ値の要素が既にあるかどうかを、指定した項目だけを読んで調べます。
+どれか1つの項目に索引があれば、少ない件数の追加では全体を走査しません。
+
+```python
+db.create_index("users", "email")
+db.execute_query(QueryBuilder.add(target="users", add_data=[...], skip_duplicate_keys=["email"]).build())
+```
+
+### 復元と履歴
+
+```python
+db.restore_to("/tmp/before", commit_id=1200)          # その確定の直後
+db.restore_to("/tmp/yesterday", time=some_datetime)   # その時刻（タイムゾーン付き）
+for h in db.history():                                # 誰が、いつ、何をしたか
+    print(h.commit_id, h.time, h.query)               # query はインメモリ版でも再実行できる
+```
+
+復元は別のフォルダに作られ、今のデータベースは変わりません。
+`skip_duplicate_keys` で追加されなかった要素は、履歴のクエリには含まれません。
+
+履歴は、削除するまで残ります。長く使うときは、定期的に起点を作って古い履歴を削除してください。
+
+```python
+sp = db.create_savepoint()          # 復元の起点。ここから後への復元が速くなる
+db.purge_history(keep_from=sp)      # 起点より前の履歴を削除する
+db.purge_history()                  # 全ての履歴を削除し、消した値をファイルからも無くす
+```
+
+個人情報の削除を求められたときは、クエリで削除や `mask` をした後に、引数なしの `purge_history()` を呼んでください。
+それまでは、履歴の中に元の値が残っています。別に作ったバックアップには影響しません。
+
+### 変更理由の検索と、1回の変更の取り消し
+
+```python
+r = db.search_history(HistoryQuery("tasks", item_node=FieldEquals("id", 3), text="索引", with_changes=True, limit=10))
+for c in r.commits:                     # 新しい順。誰が、なぜ、何をどう変えたか
+    print(c["commitId"], c["cause"], c["changes"])
+
+r = db.undo(UndoQuery(1200))            # 1200番の確定による変更だけを戻す。他の変更は残る
+if not r.is_success:
+    print(r.error_message, r.conflicts) # 後で変えられていたら、何も変えずに、誰が変えたかを返す
+```
+
+- `text` は `Cause` の `what`、`why`、`from`、`context` にある言葉です。全ての言葉が必要です。
+- `item_node` は、一度でも条件に合ったことがある要素を探します。消した要素の履歴も見つかります。
+- 取り消しは項目ごとに比べます。同じ要素の別の項目を他の人が変えていても、取り消せます。
+  `skip_conflicts=True` なら、後で変えられていない分だけを戻します。
+- `clear` や `renameField` のようにコレクション全体を変える操作は、その後に同じコレクションが変わっていたら取り消せません。
+- 消した要素は元の順番に戻りますが、`serial_key` の連番は戻しません。
+- 削除した履歴の中の確定は、検索も取り消しもできません。
+
+クライアントから JSON でも送れます。権限を渡した場合は、履歴には変更前の値が残っているので、許可を別に付けたときだけ動きます。
+
+```python
+db.execute_query_object(json_from_client, collection_permissions=permissions, allow_history=True)
+```
+
+### 一部だけの更新、あれば更新・なければ追加、ゆるい検索
+
+`delta_trace_db` 0.10.1 に無いクエリです。`Query` と同じように実行でき、トランザクションや JSON でも使えます。
+
+```python
+F = EnumFieldUpdateType
+db.execute_query(ExtraQuery.patch("tasks", FieldEquals("id", 3), [
+    FieldUpdate(F.append_, "log", values=["試験が通った"]),   # リストに加える
+    FieldUpdate(F.increment_, "tries", 1),                    # 数を足す
+    FieldUpdate(F.set_, "result.speed", "0.2 ms"),            # ネストした項目だけを書く
+]))
+db.execute_query(ExtraQuery.upsert("files", [{"path": "a.py", "status": "done"}], ["path"]))  # path が同じなら更新
+r = db.execute_query(ExtraQuery.search_text("notes", "取り消しの設計", limit=5))               # 近い順
+print(r.result, r.scores)
+```
+
+- `patch` は、1件でもできない変更（数にリストを足すなど）があれば失敗し、何も変えません。`patch_one` は最初の1件だけです。
+- `upsert` は、`match_keys` の値が無い場合と、合う要素が既に2件以上ある場合は失敗します。`match_keys` のどれかに索引を作ると速くなります。
+- `search_text` は、大文字と小文字、全角と半角、ひらがなとカタカナを区別しません。全ての言葉が無くても見つかります。
+  意味の近さは分かりません（「削除」で「消す」は見つかりません）。
+- 権限は、`patch` が `update`、`patch_one` が `update` か `updateOne`、`upsert` が `add` と `update`、`search_text` が `search` です。
+- 0.10.1 のサーバーとクライアントは、これらの種類を知りません。クライアントが `delta_trace_db` 0.10.1 のときは、
+  JSON を自分で作って送り、結果も JSON のまま読んでください。
+
+### バックアップ
+
+```python
+db.backup("/backup/2026-12-26")                  # 動かしたまま複製できる。そのまま開ける
+db.backup("/backup/small", history=False)        # 今の内容だけ
+```
+
+動作中のフォルダを `cp` などでそのまま複製しないでください。
+
+### 状態の確認
+
+```python
+db.verify()  # 全てのファイルを検査し、問題の一覧を返す
+db.stats()   # ファイルの大きさ、整理の状況、開いたときに捨てた書きかけの大きさ
+```
+
+## AIから使う（MCP とコマンド）
+
+`pip install` すると、`dtdb` コマンドが入ります（`python -m delta_trace_db_disk` でも同じです）。
+MCP に対応したアプリには、次のように登録します。SDK などの追加の依存はありません。
+
+```json
+{"mcpServers": {"memory": {"command": "dtdb", "args": ["--db", "/home/me/ai-memory", "--as", "claude-1", "mcp"]}}}
+```
+
+シェルからは、同じことがコマンドでできます。
+
+```sh
+export DTDB_PATH=~/ai-memory DTDB_ACTOR=claude-1
+dtdb save tasks '{"title":"索引を直す","status":"open"}' --match title --why "速度の調査で見つけた"
+dtdb patch tasks -w id=0 --set status=done --append log="0.2 ms になった" --why "計測で確認した"
+dtdb find tasks "索引"
+dtdb history tasks -w id=0 --changes
+dtdb undo 2 --why "計測の条件が違っていた"
+```
+
+最初の1つがデータベースのサーバーを裏で起動し、後のものは同じサーバーにつながります。そのため、複数のAIとコマンドが同時に使えます。
+サーバーは、接続が無くなって10分たつと終わります。`dtdb stop` ですぐに止められます。
+
+| 道具 | 内容 |
+|---|---|
+| `overview` | コレクション、項目、最近の変更と理由。最初に見るもの |
+| `find` | 言葉でゆるく探す。条件、並べ替え、続きの取得もできる |
+| `save` | 追加。`match_keys` を付けると、同じものがあれば更新 |
+| `patch`、`delete` | 一部だけの更新、削除。2件以上に当たるときは、`many` を付けないと断る |
+| `history`、`undo` | 誰がなぜ変えたか、1回の変更の取り消し。他の人の変更は、`by_others` を付けないと取り消せない |
+| `query` | `delta_trace_db` のクエリをそのまま実行する |
+
+- 変更には理由が必要です。理由と名前は、履歴に残ります。
+- 結果は、既定で約8 KB（`max_bytes`）に収まるように、長い文章やリストを短くします。短くしたものをそのまま保存しようとすると、止めます。
+- `--level read` なら読むだけになります。`clear` などコレクション全体の変更は、`--level all` のときだけできます（既定は `write`）。
+- **使えるのは、同じOSの同じ利用者のプログラムだけです。** ネットワークには開きません。
+  `--as` の名前は記録のためのもので、認証ではありません。
+- 保存した文章を、次のAIが読みます。外から来た文章を保存すると、そこに書かれた指示にAIが従う恐れがあるので、信頼できない文章には、出所を一緒に保存してください。
+
+アプリが開いているデータベースを、そのままAIにも使わせることもできます。`permissions` で、見えるコレクションと操作を制限できます。
+
+```python
+from delta_trace_db_disk import LocalServer
+
+with DeltaTraceDiskDatabase(path) as db, LocalServer(db, level="read", permissions={"notes": Permission([EnumQueryType.search, ...])}):
+    ...  # この間、dtdb --db path mcp がつながる
+```
+
+## サーバーで使うときの注意
+
+`delta_trace_db` のドキュメントにある次の注意は、ディスク版でも同じです。
+
+- `update`、`updateOne`、`delete`、`deleteOne`、`renameField`、`mask` の権限があれば、検索の権限が無くても `returnData` で中身を読めます。
+- 信頼できない利用者のクエリに `FieldMatchesRegex` を許すと、時間のかかる正規表現でサーバー全体が止まることがあります。
+- 正規表現の `\w`、`\d`、`$` などは、Dart版と結果が違うことがあります。`^[0-9]+$` のように、文字の範囲を書いてください。
+- `.` を含む項目名は、条件や `skip_duplicate_keys` で指定できません。CSV を取り込んだ後に `renameField` で変えてください。
+
+## 前の版からの更新
+
+0.1.0 から 0.3.0 で作ったデータベースは、そのまま開けます。`restore_to` は、当時の中身をそのまま復元します。
+
+### 0.3.0 から
+
+機能が増えただけで、今までのクエリの結果は変わりません。記録済みの変更も、検索と取り消しができます。
+
+0.3.0 に戻して開くときは、次の点に注意してください。
+
+- 消した要素を戻す取り消しと、作り直したコレクションの取り消しを使うと、ファイル形式が版3になり、0.3.0 では `UnsupportedFormatError` になります。
+  それまでは、0.3.0 でも同じ中身で開けます。
+- `patch` か `upsert` を使った後は、0.3.0 で開くと、中身と復元は正しいですが、`history()` がその確定で例外になります。
+
+### 0.2.0 から
+
+`delta-trace-db` 0.10.1 の動作に合わせました。クエリの結果が変わる場合があります。
+詳しくは [変更履歴](https://pub.dev/packages/delta_trace_db/changelog) を確認してください。
+
+- NaN と無限大を保存できます。書き出しや結果の `to_dict()` では、インメモリ版と同じ `{"$float": "NaN"}` の形になります。
+- `datetime_` の条件で、比較値に文字列も使えます。**今まで一致しなかった要素が、`update` や `delete` の対象になることがあります。**
+- `start_after` や `end_before` の要素が更新や削除で無くなっていたら、`sort_obj` の項目の値で位置を決めます。`sort_obj` が無ければ失敗です。
+- `limit` が負のクエリは失敗になります。`end_before` と `limit=0` の組み合わせは、空の結果になります。
+- `merge` で対応する要素が無いとき、`0` や `popped.0[a]` は、空のマップではなく null になります。`[base.a, 0.b]` のような式は失敗です。
+- `string_` で比べるときの、小数、リスト、マップの表記が Dart版と同じになりました。
+- リスナーの中でリスナーを解除すると、解除したリスナーはその通知から呼ばれません。空のコレクションへの `renameField` と
+  `conformToTemplate` は、リスナーを呼びません。
+
+NaN か無限大を保存するまでは、0.2.0 に戻して開くこともできます。保存した後は、0.2.0 では `UnsupportedFormatError` になります。
+
+### 履歴のクエリを再実行するとき
+
+条件などの規則が版によって違うため、前の版が記録したクエリを再実行すると、違う中身になることがあります。
+`h.query_version` が `"10"` なら 0.1.0 の記録、`"11"` なら 0.2.0 以降の記録です。
+当時の中身が必要なときは、再実行ではなく `restore_to` を使ってください。
+
+## 設定
+
+| 引数 | 既定値 | 内容 |
+|---|---|---|
+| `sync` | `True` | 確定のたびに、ディスクに書き切るまで待つ。`False` にすると速くなるが、OS の停止や電源断で直前の変更が失われることがある（データベースは壊れない） |
+| `compact_bytes` | 32 MB | ログがこの大きさになったら、裏で整理する。ログの分の変更はメモリにも載る |
+| `compaction` | `"process"` | 整理を別プロセスで行う。プロセスを作れない環境では `"thread"`。`"manual"` なら `compact()` を呼んだときだけ |
+| `cache_blocks` | 50,000 | 見出しをメモリに持つ塊（最大1000件）の数 |
+
+## インメモリ版との違い
+
+- **開けるのは1つのプロセスだけです。** 複数のワーカーで動かすサーバーでは、データベースを開く役を1つに決めてください。
+  1つのプロセスの中では、複数のスレッドから使えます。`fork` する場合は、その後で開いてください。
+- 保存できない値は失敗になります。64ビットを超える整数と、文字列でないキーです。
+- `{"$float": "NaN"}` という形のマップを項目の値にすると、数値の NaN として保存されます（`"Infinity"` と `"-Infinity"` も同じ）。
+  インメモリ版でも、保存して読み直すと数値になります。
+- `collection()`、`raw`、`find_collection()`、`remove_collection()`、`from_dict()`、`clone()` はありません。
+  中身を直接書き換える手段が無いためです。`collection_to_dict()`、`removeCollection` クエリ、`import_dict()`、`backup()` を使ってください。
+- `collection_from_dict()` は、常にリスナーを維持し、何も返しません。
+- `add_listener()` は、コレクションを作りません。インメモリ版では、無ければ空のコレクションができます。
+- ファイルの読み書きに失敗した場合は、結果ではなく例外（`DiskDatabaseError` か `OSError`）になります。
+- `WriteFailedError` で「開き直してください」と言われた場合は、閉じて開き直してください。保存済みの内容は失われません。
+
+## 速度
+
+`bench/bench.py` の結果です（4 コアの仮想マシン、Python 3.13、1件は約 280 バイト。実際の SSD では、書き込みの待ち時間が変わります）。
+
+単位はミリ秒です。
+
+| 操作 | メモリ 10万件 | ディスク 10万件 | 索引あり | メモリ 100万件 | ディスク 100万件 | 索引あり |
+|---|---|---|---|---|---|---|
+| 約1%が一致する検索 | 38 | 66 | 31 | 406 | 706 | 341 |
+| 末尾の1件を `searchOne` | 34 | 43 | 0.07 | 356 | 441 | 0.1 |
+| 1件を `updateOne` | 15 | 22 | 0.6 | 198 | 246 | 0.8 |
+| 重複を調べて1件を追加 | 14 | 21 | 0.4 | 208 | 254 | 0.5 |
+| 都市ごとに合計 | 335 | 389 | | 3424 | 4225 | |
+| 1件の追加 | 0.02 | 0.15 | | 0.01 | 0.16 | |
+| 全件の追加（1万件ずつ） | 360 | 1050 | | 5960 | 10590 | |
+
+100万件の値は、メモリ版とディスク版を同時に測ったものです。
+NaN と無限大への対応による速度の変化は、測定のばらつきの範囲でした。
+
+開いて1回走査するだけのプロセスのメモリは、10万件で18 MB、100万件で24 MBでした（インメモリ版は全体で115 MB、905 MB）。
+0.2.0 までの説明の 59 MB と 77 MB は、計測するプロセスの分を含んでいた誤りです。0.2.0 も、測り直すと同じ大きさでした。
+
+0.4.0 で加えた機能の速さです（`bench/bench_extra.py`。単位はミリ秒）。
+
+| 操作 | 10万件、2万回の確定 | 100万件、1万回の確定 | 1万件、30万回の確定 |
+|---|---|---|---|
+| 索引で1件を `patch` | 0.2 | 0.3 | 0.2 |
+| 1件を `upsert`（索引あり／なし） | 0.3 / 150 | 0.1 / 1070 | 0.3 / 40 |
+| `search_text`（1語／文章） | 690 / 830 | 7400 / 10000 | 100 / 120 |
+| 履歴: 理由の言葉で、新しい10件 | 94 | 94 | 96 |
+| 履歴: どこにも無い言葉 | 130 | 150 | 1850 |
+| 履歴: 1つの要素の全ての変更 | 660 | 2400 | 7600 |
+| 直前の確定の取り消し | 6 | 270 | 5 |
+| 途中の確定の取り消し | 550 | 250 | 10300 |
+
+整理の間も、読み書きは続けられます。100万件で1000件をばらばらに更新した後の整理では、書き込みは99%が1.3ミリ秒以内、
+最大2.6ミリ秒でした。整理のために書き込みを止めるのは1ミリ秒前後で、1万件ずつ追加し続けた場合の最大は52ミリ秒でした。
+
+## 苦手なこと
+
+- **全件に触れる処理は、件数に比例して時間がかかります。** 索引の無い検索、全件の並べ替え、集計です。
+  並べ替えと集計は、使う項目の値を全てメモリに載せます。500万件のグループ集計では約2 GB、18秒かかりました。
+- `search_text` は、条件に合う全ての要素の文字列を毎回読みます。`query_node` で絞ると速くなります。
+- 取り消しは、近い起点から履歴をたどります。履歴が長いときは、`create_savepoint()` を時々呼ぶと速くなります。
+  1つの要素の全ての変更を探すときは、残っている履歴を全て読みます。
+- 長いリストへの追加（`append_`）は、要素全体を書き直します。数千個を超える記録は、1つの要素のリストではなく、別々の要素にしてください。
+- `merge` は、マージ元（`source`）のコレクションを全てメモリに載せます。
+- Python のスレッドは同時に1つしか計算しないため、重い検索が続くと、他のクエリが数ミリ秒から数十ミリ秒待ちます。
+- 1回の確定ごとに書き切りを待つため、書き込みの回数はディスクの速さで決まります。
+  まとめられる変更は、1回の `add` やトランザクションにすると速くなります。
+
+## 壊れたとき
+
+- 電源断やプロセスの強制終了で書きかけになった末尾は、次に開いたときに捨てます。`stats()["dropped_bytes"]` で分かります。
+- それ以外の破損は、開くとき、読むとき、`verify()` のどれかで `CorruptedError` になります。黙って読み飛ばすことはありません。
+  ただし、最後の1回の確定だけが壊れた場合は、書きかけと区別できず、1つ前の状態になります。
+
+## 開発
+
+    pip install -e . pytest
+    pytest                                        # delta_trace_db 0.10.1 のテスト（351件）も、この上で実行する
+    python tests/random_queries.py 1 60           # インメモリ版との比較（種、秒数）
+    python tests/random_extra.py 1 60             # 0.4.0 の機能を、簡単な手本と比較
+    python tests/kill_processes.py 1 60           # 強制終了
+    python tests/power_loss.py 1 60               # 電源断の模擬
+    python bench/bench.py 100000
+    python bench/bench_extra.py 100000 20000      # 件数、確定の回数
+
+ファイル形式は [docs/FORMAT.md](../docs/FORMAT.md) にあります。
+
+## ライセンス
+
+Apache License 2.0

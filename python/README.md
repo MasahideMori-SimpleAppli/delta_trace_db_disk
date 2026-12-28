@@ -1,0 +1,113 @@
+# delta_trace_db_disk
+
+(ja) 日本語版の説明は [README_JA.md](README_JA.md) です。
+
+A disk-based database for servers that executes the same queries as
+[delta_trace_db](https://pypi.org/project/delta-trace-db/).
+
+- Queries, results, permissions, aggregation, CSV and merge are the same as `delta_trace_db`. Clients do not change.
+- The storage engine is written from scratch in pure Python. The only dependency is `delta-trace-db`.
+- A change is on the disk when the query returns a successful result.
+- The history is kept, and the contents at any past commit can be restored.
+- AIs can use it for their own work: search for the reasons of past changes, undo one change, update parts of an item,
+  loose text search, an MCP server and a command.
+
+`delta-trace-db` 0.10.1 (below 0.11) and Python 3.12 or later on Linux or macOS are required. Windows is not supported yet.
+
+```python
+from delta_trace_db import *
+from delta_trace_db_disk import DeltaTraceDiskDatabase
+
+with DeltaTraceDiskDatabase("/var/lib/myapp/db") as db:  # a directory, created if it does not exist
+    db.import_dict(memory_db.to_dict())                  # move from the in-memory version
+    db.create_index("users", "id")
+    result = db.execute_query_object(json_from_client, collection_permissions=permissions)
+
+    db.backup("/backup/today")                           # works while the database is in use
+    db.restore_to("/tmp/before", commit_id=1200)         # or time=datetime
+    sp = db.create_savepoint()
+    db.purge_history(keep_from=sp)                       # delete the history before the savepoint
+    db.purge_history()                                   # delete all history and the old values in the files
+    db.verify()
+```
+
+## History, undo and partial updates
+
+```python
+r = db.search_history(HistoryQuery("tasks", item_node=FieldEquals("id", 3), text="index", with_changes=True, limit=10))
+r = db.undo(UndoQuery(1200))   # undoes only commit 1200. Fails and shows the conflicts if it was changed again later
+
+F = EnumFieldUpdateType
+db.execute_query(ExtraQuery.patch("tasks", FieldEquals("id", 3), [
+    FieldUpdate(F.append_, "log", values=["passed"]), FieldUpdate(F.increment_, "tries", 1)]))
+db.execute_query(ExtraQuery.upsert("files", [{"path": "a.py", "status": "done"}], ["path"]))
+r = db.execute_query(ExtraQuery.search_text("notes", "how undo works", limit=5))   # the closest first, with r.scores
+```
+
+- These queries can also be sent as JSON. `HistoryQuery` and `UndoQuery` can read old values, so with permissions they are
+  only executed with `execute_query_object(q, permissions, allow_history=True)`.
+- `patch` needs the `update` permission, `upsert` needs `add` and `update`, and `search_text` needs `search`.
+- `delta-trace-db` 0.10.1 does not know these types. A client that uses it has to write and read them as JSON.
+
+## For AIs: MCP and the command
+
+```json
+{"mcpServers": {"memory": {"command": "dtdb", "args": ["--db", "/home/me/ai-memory", "--as", "claude-1", "mcp"]}}}
+```
+
+```sh
+export DTDB_PATH=~/ai-memory DTDB_ACTOR=claude-1
+dtdb save tasks '{"title":"Fix the index","status":"open"}' --match title --why "Found while measuring"
+dtdb find tasks "index"
+dtdb history tasks -w id=0 --changes
+```
+
+- The first one starts a server for the database in the background, and the others connect to it, so several AIs and commands
+  can use the same database at the same time. It stops 10 minutes after the last connection, or with `dtdb stop`.
+- No SDK is needed. The tools are overview, find, save, patch, delete, history, undo and query.
+- Every change needs a reason, which is saved in the history. Results are limited to about 8 KB by default.
+- `--level read` only allows reading. Changes of a whole collection such as `clear` need `--level all`.
+- Only programs of the same OS user can connect. Nothing is opened to the network. The name given with `--as` is only for
+  the record, not an authentication.
+- Text that is saved here is read by other AIs later. Save where it came from if it is not trusted.
+- `LocalServer(db, level, permissions)` offers a database that your application has opened.
+
+## Differences from the in-memory version
+
+- Only one process can open a database. It can be used from multiple threads.
+- Integers beyond 64 bits and keys that are not strings cannot be saved. Such a query fails.
+- A map such as `{"$float": "NaN"}` is saved as the number, in the same way as when the in-memory version is saved and loaded.
+- Methods that give direct access to the contents, such as `collection()` and `raw`, do not exist.
+- `add_listener()` does not create a collection.
+- Problems of the files raise an exception (`DiskDatabaseError` or `OSError`).
+
+## Notes for servers
+
+- The permissions of queries such as `update` and `delete` also allow reading, by `returnData`.
+- Do not allow `FieldMatchesRegex` in queries from untrusted users. A slow pattern can block the whole server.
+
+## Updating from older versions
+
+- Databases made by 0.1.0 to 0.3.0 can be opened as they are.
+- From 0.3.0, only features were added. The database can be opened by 0.3.0 again until an undo puts deleted items back
+  (file format 3). After `patch` or `upsert` is used, `history()` of 0.3.0 raises an exception at those commits, but the
+  contents and `restore_to` are correct.
+- From 0.2.0 or older, queries follow the rules of `delta-trace-db` 0.10.1. In particular, conditions that use `datetime_`
+  with a string can now match items, so check such `update` and `delete` queries. See the
+  [changelog](https://pub.dev/packages/delta_trace_db/changelog). Once NaN or infinity is saved, 0.2.0 refuses to open it.
+- `restore_to` always restores the contents of that time. Executing a query of the history again can give a different
+  result if it was recorded by an older version.
+
+## Limits
+
+- Searches without an index, sorting and aggregation take time in proportion to the number of items.
+  Sorting and aggregation load the fields they use into memory.
+- `search_text` reads all strings of the items every time, and does not know the meaning of words.
+- The history grows until it is purged. Undoing an old change follows the history from the nearest savepoint.
+
+See [docs/FORMAT.md](../docs/FORMAT.md) (Japanese) for the file format, and README_JA.md for the settings,
+benchmarks and tests.
+
+## License
+
+Apache License 2.0

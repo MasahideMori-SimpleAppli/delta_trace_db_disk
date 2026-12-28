@@ -36,10 +36,11 @@ void add(
 void main() {
   Logger.root.level = Level.OFF;
   late DeltaTraceDiskDatabaseSync db;
-  setUp(
-    () => db = DeltaTraceDiskDatabaseSync("${temp()}/db", autoCompact: false),
-  );
-  tearDown(() => db.close());
+  setUp(() {
+    db = DeltaTraceDiskDatabaseSync("${temp()}/db", autoCompact: false);
+    // フォルダを消す前に閉じる（Windows では、開いたままのファイルを消せない）
+    addTearDown(db.close);
+  });
 
   test("a long text does not take the square of its length", () {
     // 0.5.0 は、2万文字で数秒かかっていた

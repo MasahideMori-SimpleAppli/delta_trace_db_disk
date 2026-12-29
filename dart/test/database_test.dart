@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:delta_trace_db/delta_trace_db.dart';
 import 'package:delta_trace_db_disk/delta_trace_db_disk.dart';
 import 'package:delta_trace_db_disk/src/files.dart' as files;
+import 'package:delta_trace_db_disk/src/native.dart' as native;
 import 'package:delta_trace_db_disk/src/format.dart' as format;
 import 'package:delta_trace_db_disk/src/sizes.dart' as sizes;
 import 'package:test/test.dart';
@@ -659,6 +660,14 @@ void main() {
     ]);
     db.close();
   });
+
+  test("writes go through the cache of the device (macOS)", () {
+    final String path = temp();
+    File("$path/a").writeAsStringSync("a");
+    expect(native.syncDevice("$path/a"), isTrue);
+    expect(native.syncDevice(path), isTrue); // フォルダにも使える
+    expect(native.syncDevice("$path/none"), isFalse);
+  }, testOn: "mac-os");
 
   test("files used by another program for a short time (Windows)", () {
     final bool was = files.isWindows;

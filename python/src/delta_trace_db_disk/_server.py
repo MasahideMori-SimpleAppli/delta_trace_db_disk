@@ -10,6 +10,7 @@
   つなげるので、本人だけが読めるファイルに置いた鍵を、互いに持っていることを確かめてから始める。
 
 つないだら、1行目に {"hello": {...}} を送る。その後は MCP（JSON-RPC、1行に1つ）でやり取りする。
+サーバーは、終わるときに {"closing": true} を送る。返事の代わりにこれを受け取ったら、送った要求は実行されていない。
 """
 import hashlib
 import hmac
@@ -17,7 +18,7 @@ import json
 import logging
 import os
 import secrets
-import select
+import selectors
 import socket
 import stat
 import subprocess
@@ -43,6 +44,7 @@ INSTRUCTIONS = ("A database that keeps your notes and data between sessions, wit
 
 
 TCP = WINDOWS
+CLOSING = b'{"closing":true}\n'
 
 
 def runtime_dir() -> str:
@@ -155,6 +157,26 @@ def _connect(path: str) -> socket.socket:
         raise
 
 
+class _Waiter:
+    """ソケットに何かが届くか、終わりの合図があるまで待つ。shutdown や close で待ちを終わらせる動きは、OS によって違うため。"""
+
+    def __init__(self, s: socket.socket, wake: socket.socket):
+        self._s = s
+        self._sel = selectors.DefaultSelector()
+        for x in (s, wake):
+            self._sel.register(x, selectors.EVENT_READ)
+
+    def __enter__(self) -> "_Waiter":
+        return self
+
+    def __exit__(self, *args) -> None:
+        self._sel.close()
+
+    def ready(self) -> bool:
+        """届いていれば True。届いているものが無く、終わりの合図があれば False"""
+        return any(k.fileobj is self._s for k, _ in self._sel.select())
+
+
 class LocalServer:
     """
     (en) Lets AIs on the same computer use an open database, through the mcp command and other commands.
@@ -185,7 +207,7 @@ class LocalServer:
         self.stop_requested: Optional[threading.Event] = None  # serve 命令のサーバーだけが、これを見て終わる
         self._sock: Optional[socket.socket] = None
         self._key = secrets.token_bytes(32)
-        self._wake: Any = None  # TCP のときに、待っているスレッドへ終わりを伝えるもの
+        self._wake: Any = None  # 待っているスレッドへ終わりを伝えるもの
         self._conns: set = set()
         self._lock = threading.Lock()
         self.idle_since = time.monotonic()
@@ -206,7 +228,6 @@ class LocalServer:
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             s.bind(("127.0.0.1", 0))
             s.listen(64)
-            self._wake = socket.socketpair()
             write_file(self.path + ".tmp", json.dumps({"port": s.getsockname()[1], "key": self._key.hex()}).encode())
             move(self.path + ".tmp", self.path)
         else:
@@ -214,6 +235,7 @@ class LocalServer:
             s.bind(self.path)
             os.chmod(self.path, 0o600)
             s.listen(64)
+        self._wake = socket.socketpair()
         self._sock = s
         threading.Thread(target=self._accept, name="delta_trace_db_disk_server", daemon=True).start()
 
@@ -222,68 +244,63 @@ class LocalServer:
         if s is None:
             return
         remove(self.path, 2.0)
-        if TCP:
-            self._wake[1].close()
+        self._wake[1].close()
         s.close()
         # 新しい要求は受けず、受け取った要求には返事をしてから終わる
         end = time.monotonic() + 10
-        for how in (socket.SHUT_RD, socket.SHUT_RDWR):
-            with self._lock:
-                conns = [] if TCP and how == socket.SHUT_RD else list(self._conns)
-            for c in conns:
-                try:
-                    c.shutdown(how)
-                except OSError:
-                    pass
-            while self._conns and time.monotonic() < end:
-                time.sleep(0.005)
-        if TCP:
-            self._wake[0].close()
+        while self._conns and time.monotonic() < end:
+            time.sleep(0.005)
+        with self._lock:
+            conns = list(self._conns)
+        for c in conns:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        self._wake[0].close()
 
     @property
     def connections(self) -> int:
         return len(self._conns)
 
     def _accept(self) -> None:
-        while (s := self._sock) is not None:
-            try:
-                if TCP and self._wake[0] in select.select([s, self._wake[0]], [], [])[0]:
-                    return
-                c, _ = s.accept()
-            except (OSError, ValueError):  # 閉じられた
-                return
-            with self._lock:
-                self._conns.add(c)
-            threading.Thread(target=self._serve, args=(c,), daemon=True).start()
+        s = self._sock
+        try:
+            with _Waiter(s, self._wake[0]) as w:
+                while w.ready():
+                    c, _ = s.accept()
+                    with self._lock:
+                        self._conns.add(c)
+                    threading.Thread(target=self._serve, args=(c,), daemon=True).start()
+        except (OSError, ValueError, KeyError, AttributeError):  # 閉じられた
+            pass
 
     def _serve(self, c: socket.socket) -> None:
         session = Session()
         try:
-            with c, c.makefile("rb") as f:
+            with c:
                 if TCP:
                     c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     if not _greet_client(c, self._key):
                         return
-                for line in self._lines(c) if TCP else f:
-                    if not line.endswith(b"\n"):  # 送りかけで切れた
-                        break
-                    r = self.handle(line, session)
-                    if r is not None:
-                        c.sendall(json.dumps(r, ensure_ascii=False, separators=(",", ":")).encode() + b"\n")
-        except (OSError, ValueError):
+                with _Waiter(c, self._wake[0]) as w:
+                    for line in self._lines(c, w):
+                        r = self.handle(line, session)
+                        if r is not None:
+                            c.sendall(json.dumps(r, ensure_ascii=False, separators=(",", ":")).encode() + b"\n")
+                self._say_goodbye(c)
+        except (OSError, ValueError, KeyError):
             pass
         finally:
             with self._lock:
                 self._conns.discard(c)
                 self.idle_since = time.monotonic()
 
-    def _lines(self, c: socket.socket) -> Iterator[bytes]:
-        """
-        届いた行を返す。止めるときは、既に届いている行を全て返してから終わる。
-        Windows では、待っている recv を shutdown で終わらせられないので、終わりの合図も一緒に待つ。
-        """
+    @staticmethod
+    def _lines(c: socket.socket, w: "_Waiter") -> Iterator[bytes]:
+        """届いた行を返す。止めるときは、既に届いている行を全て返してから終わる。"""
         parts: List[bytes] = []
-        while c in select.select([c, self._wake[0]], [], [])[0]:
+        while w.ready():
             b = c.recv(1 << 16)
             if not b:
                 break
@@ -293,6 +310,18 @@ class LocalServer:
                 parts = []
             if rest:
                 parts.append(rest)
+
+    @staticmethod
+    def _say_goodbye(c: socket.socket) -> None:
+        """
+        この後に届いた要求は実行しないことを伝えてから、終わる。相手は、安心して送り直せる。
+        すぐに閉じると、届いていた要求と一緒にこの知らせも消える OS があるので、少しの間は読んで捨てる。
+        """
+        c.sendall(CLOSING)
+        c.shutdown(socket.SHUT_WR)
+        c.settimeout(0.2)
+        while c.recv(1 << 16):
+            pass
 
     # ------------------------------------------------------------ JSON-RPC
     def handle(self, line: bytes, s: Session) -> Optional[Dict[str, Any]]:
@@ -361,7 +390,7 @@ def _error(i, code: int, message: str, data: Any = None) -> Dict[str, Any]:
 
 
 class _NotSent(ConnectionError):
-    """1行を送り切る前に切れた。サーバーは、送りかけの行を実行しない。"""
+    """サーバーが、送った1行を実行せずに終わった。"""
 
 
 class _NoAnswer(ConnectionError):
@@ -439,6 +468,8 @@ class Client:
             r = self._f.readline()
         except OSError:
             r = b""
+        if r == CLOSING:
+            raise _NotSent("The server is closing.")
         if not r:
             raise _NoAnswer("The server closed the connection.")
         return r
@@ -497,7 +528,8 @@ class Client:
     def _lost(self) -> bool:
         self._s.setblocking(False)
         try:
-            return self._s.recv(1, socket.MSG_PEEK) == b""
+            self._s.recv(1, socket.MSG_PEEK)
+            return True  # 切れたか、終わりの知らせが届いている
         except BlockingIOError:
             return False
         except OSError:

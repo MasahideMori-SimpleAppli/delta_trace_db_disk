@@ -242,7 +242,8 @@ def test_commands_right_after_stop_are_not_lost(path):
         ts = [threading.Thread(target=dtdb, args=(path, "stop")) for _ in range(2)]
         ts[0].start()
         n += 1
-        assert dtdb(path, "save", "a", "{}", "--why", "x")["commit"] == n  # 止めている最中
+        r = dtdb(path, "save", "a", "{}", "--why", "x")  # 止めている最中
+        assert isinstance(r, dict) and r["commit"] == n, r
         ts[0].join()
         dtdb(path, "stop")
 
@@ -318,7 +319,7 @@ def test_requests_that_arrived_before_the_stop_are_answered(path, way):
         server.stop()
         assert time.monotonic() - t < 5 and server.connections == 0
         assert [json.loads(c._f.readline())["id"] for _ in range(20)] == list(range(20))
-        assert not c._f.readline() and c._lost()
+        assert c._f.readline() == _server.CLOSING and not c._f.readline() and c._lost()
         c.close()
         assert db.commit_id == 20 and not os.path.exists(socket_path(path))
         with pytest.raises((OSError, ConnectionError)):
@@ -339,6 +340,49 @@ def test_a_lost_connection_is_made_again(path, way):
             time.sleep(.05)
         assert db.commit_id == 6
         c.close()
+
+
+def test_requests_during_restarts_are_done_exactly_once(path, way):
+    """サーバーが終わる瞬間に送った要求も、失敗せず、二重にも実行されない。"""
+    bad, done = [], []
+    with DeltaTraceDiskDatabase(path, sync=False) as db:
+        server = LocalServer(db)
+        server.start()
+
+        def work(name):
+            c = Client(path, {"actor": name}, start=False)
+            try:
+                for i in range(150):
+                    while True:
+                        try:
+                            text, error = c.call("save", {"collection": "a", "items": [{"n": f"{name}{i}"}], "why": "x"})
+                        except ConnectionError as e:
+                            if str(e) != "No server is running for this database.":  # 始まるまでの間
+                                raise
+                            time.sleep(.002)
+                            continue
+                        break
+                    if error:
+                        bad.append(text)
+                    done.append(f"{name}{i}")
+            except Exception as e:
+                bad.append(repr(e))
+            finally:
+                c.close()
+
+        ts = [threading.Thread(target=work, args=(n,)) for n in "abcd"]
+        [t.start() for t in ts]
+        restarts = 0
+        while any(t.is_alive() for t in ts):
+            time.sleep(.02)
+            server.stop()
+            server.start()
+            restarts += 1
+        [t.join() for t in ts]
+        server.stop()
+        assert not bad and restarts > 0
+        saved = [d["n"] for d in db.collection_to_dict("a")["data"]]
+        assert len(done) == 600 and sorted(saved) == sorted(done)
 
 
 def test_only_programs_with_the_key_can_use_the_port(path, monkeypatch):

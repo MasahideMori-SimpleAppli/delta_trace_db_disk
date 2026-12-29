@@ -3,6 +3,7 @@
 import json
 import random
 import shutil
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -216,6 +217,7 @@ def test_history_answers_who_changed_it_and_why(db):
 def test_history_by_time(db):
     for i in range(3):
         add(db, {"i": i})
+        time.sleep(.02)  # Windows の時計は粗いので、続けて行った確定が同じ時刻になることがある
     times = [h.time for h in db.history()]
     H = lambda **k: [c["commitId"] for c in db.search_history(HistoryQuery(**k)).commits]
     jst = timezone(timedelta(hours=9))

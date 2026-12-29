@@ -277,18 +277,21 @@ class CodedFile(ReadFile):
     def _load(self, i: int) -> bytes:
         """区切りを読み、元に戻す。"""
         where, why = f"{os.path.basename(self.path)} at {self._starts[i]}", None
-        if self._at[i]:
-            try:
-                b = self._io.decode(super().read(self._at[i], self._lens[i]))
-                if len(b) == self._sizes[i]:
-                    return b
-                why = ValueError(f"{len(b)} bytes were returned instead of {self._sizes[i]}.")
-            except Exception as e:
-                why = e
-            if self._intact(i):
-                raise DecodeError(f"decode could not read {where}, although it is not damaged. "
-                                  f"The key may be wrong: {why!r}") from why
-        raise CorruptedError(f"A file is damaged: {where}") from why
+        try:
+            if self._at[i]:
+                try:
+                    b = self._io.decode(super().read(self._at[i], self._lens[i]))
+                    if len(b) == self._sizes[i]:
+                        return b
+                    why = ValueError(f"{len(b)} bytes were returned instead of {self._sizes[i]}.")
+                except Exception as e:
+                    why = e
+                if self._intact(i):
+                    raise DecodeError(f"decode could not read {where}, although it is not damaged. "
+                                      f"The key may be wrong: {why!r}") from why
+            raise CorruptedError(f"A file is damaged: {where}") from why
+        finally:
+            why = None  # 例外とこの関数が互いを指し、ファイルが開いたまま残るのを防ぐ
 
     def _intact(self, i: int) -> bool:
         """変換後のデータが、書いたときのままか。"""

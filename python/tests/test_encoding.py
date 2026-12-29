@@ -1,5 +1,6 @@
 # coding: utf-8
 """encode と decode を指定したデータベース。"""
+import gc
 import os
 import shutil
 import sys
@@ -190,3 +191,25 @@ def test_no_file_stays_open_after_compaction_in_a_thread(tmp_path, k):
     db.close()
     fds = [f"/proc/self/fd/{x}" for x in os.listdir("/proc/self/fd")]
     assert not [x for x in fds if os.path.exists(x) and os.readlink(x).startswith(p)]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="/proc を使う")
+@pytest.mark.parametrize("damaged", [False, True])
+def test_no_file_stays_open_after_a_failed_decode(path, damaged):
+    """Windows では、開いたままのファイルがあると、フォルダを消せない。"""
+    k = K if damaged else encoding.functions(b"other")
+    if damaged:
+        with open(os.path.join(path, "MANIFEST"), "r+b") as f:
+            f.seek(-1, os.SEEK_END)
+            b = f.read(1)[0]
+            f.seek(-1, os.SEEK_END)
+            f.write(bytes([b ^ 1]))
+    gc.collect()
+    gc.disable()  # 後で片付くだけでは足りない
+    try:
+        with pytest.raises(CorruptedError if damaged else DecodeError):
+            DeltaTraceDiskDatabase(path, **k)
+        fds = [f"/proc/self/fd/{x}" for x in os.listdir("/proc/self/fd")]
+        assert not [x for x in fds if os.path.exists(x) and os.readlink(x).startswith(path)]
+    finally:
+        gc.enable()

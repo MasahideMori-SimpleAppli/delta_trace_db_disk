@@ -16,3 +16,4 @@ venv/
 dart/pubspec.lock
 /check_result.txt
 *.exe
+/python/example/data/

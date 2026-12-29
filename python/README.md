@@ -35,6 +35,12 @@ with DeltaTraceDiskDatabase("/var/lib/myapp/db") as db:  # a directory, created 
     db.verify()
 ```
 
+[example/server.py](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/blob/main/python/example/server.py) is a small server with FastAPI. It has permissions,
+daily backups and deletion of old history.
+
+🤖 With the [Agent Skill for Python](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_docs/tree/main/skills/delta-trace-db-python), AI coding assistants can write code for this package
+and `delta_trace_db` correctly without you explaining the API each time.
+
 ## History, undo and partial updates
 
 ```python

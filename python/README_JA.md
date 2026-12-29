@@ -37,6 +37,12 @@ result = db.execute_query_object(json_from_client, collection_permissions=permis
 return result.to_dict()
 ```
 
+[example/server.py](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/blob/main/python/example/server.py) は、FastAPI を使った小さなサーバーの見本です。権限の指定、
+毎日のバックアップ、古い履歴の削除が入っています。
+
+🤖 [Python 用の Agent Skill](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_docs/tree/main/skills/delta-trace-db-python)を使うと、API を毎回説明しなくても、AI コーディングアシスタントが
+このパッケージと `delta_trace_db` のコードを正しく書けるようになります。
+
 ### インメモリ版からの移行
 
 ```python

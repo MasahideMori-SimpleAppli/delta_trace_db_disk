@@ -25,6 +25,9 @@ flutter pub add delta_trace_db delta_trace_db_disk path_provider
 
 コマンドのプログラムでは、`dart pub add delta_trace_db delta_trace_db_disk` とします。
 
+🤖 [Dart 用の Agent Skill](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_docs/tree/main/skills/delta-trace-db-dart)を使うと、API を毎回説明しなくても、AI コーディングアシスタントが
+このパッケージと `delta_trace_db` のコードを正しく書けるようになります。
+
 ## 使い方
 
 ```dart

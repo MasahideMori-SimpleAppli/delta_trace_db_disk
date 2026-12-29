@@ -40,6 +40,9 @@ With `Permission([...], denyRegex: true)`, queries with `FieldMatchesRegex` (als
 Use `DeltaTraceDiskDatabaseSync` in command line tools. See
 [flutter_example](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/tree/main/flutter_example) for an application.
 
+🤖 With the [Agent Skill for Dart](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_docs/tree/main/skills/delta-trace-db-dart), AI coding assistants can write code for this package
+and `delta_trace_db` correctly without you explaining the API each time.
+
 ## Encryption
 
 The data is saved without encryption. The history and backups also contain deleted and masked values, until the history is

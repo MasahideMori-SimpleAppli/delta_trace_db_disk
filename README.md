@@ -37,6 +37,18 @@ DeltaTraceDB のディスク保存版です。サーバー（Python）と、デ�
 
 版の番号は、対応する `delta_trace_db` と同じです。このパッケージだけの更新には、Python版は `0.11.3.post1`、Dart版は `0.11.3+1` のように枝番を付けます。変更点は [CHANGELOG.md](CHANGELOG.md) にあります。
 
+## Support
+
+This package is developed and maintained by me personally as an open-source project.  
+For bug reports and feature requests, please use GitHub Issues.
+
+If you need **paid support, consulting, or custom development**  
+(e.g. priority support, design advice, or implementation help),
+please contact my company:
+
+**SimpleAppli Inc.**  
+https://simpleappli.com/en/index_en.html
+
 ## License
 
 This software is released under the Apache-2.0 License, see LICENSE file.

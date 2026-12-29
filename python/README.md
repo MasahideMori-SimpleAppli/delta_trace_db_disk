@@ -140,6 +140,23 @@ who can read the directory.
 See the [changelog](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/blob/main/CHANGELOG.md) (Japanese) for the changes, [docs/FORMAT.md](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/blob/main/docs/FORMAT.md) (Japanese) for the file format, and [README_JA.md](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/blob/main/python/README_JA.md) for the settings,
 benchmarks and tests.
 
+## Support
+
+This package is developed and maintained by me personally as an open-source project.  
+For bug reports and feature requests, please use GitHub Issues.
+
+If you need **paid support, consulting, or custom development**  
+(e.g. priority support, design advice, or implementation help),
+please contact my company:
+
+**SimpleAppli Inc.**  
+https://simpleappli.com/en/index_en.html
+
+## About version control
+
+The version number is the same as that of the supported `delta_trace_db`. Updates of only this package have a suffix, such as
+`0.11.3.post1` (Python) and `0.11.3+1` (Dart).
+
 ## License
 
 This software is released under the Apache-2.0 License, see LICENSE file.

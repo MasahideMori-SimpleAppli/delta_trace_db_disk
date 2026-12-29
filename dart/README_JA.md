@@ -315,6 +315,23 @@ Flutter の Windows 向けの開発環境（Visual Studio の C++ の部品と�
 ファイル形式は [docs/FORMAT.md](../docs/FORMAT.md)、`delta_trace_db` の新しい版に合わせる手順は
 [docs/DEVELOPMENT.md](../docs/DEVELOPMENT.md) にあります。
 
+## サポート
+
+このパッケージは、オープンソースプロジェクトとして私が個人的に開発・保守しています。
+バグ報告や機能リクエストについては、GitHub Issues をご利用ください。
+
+**有料サポート、コンサルティング、カスタム開発**
+（例：優先サポート、設計アドバイス、実装支援）が必要な場合は、
+下記までご連絡ください。
+
+**合同会社シンプルアプリ**  
+https://simpleappli.com/index.html
+
+## バージョン管理について
+
+版の番号は、対応する `delta_trace_db` と同じです。このパッケージだけの更新には、Python版は `0.11.3.post1`、Dart版は `0.11.3+1` のように
+枝番を付けます。
+
 ## ライセンス
 
 このソフトウェアはApache-2.0ライセンスの元配布されます。LICENSEファイルの内容をご覧ください。

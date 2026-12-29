@@ -47,7 +47,7 @@ class Recorder:
         self.fds = {}  # fd -> inode の番号
         self.names = {}  # ファイル名 -> inode の番号
         self.next = 0
-        self.at = 0
+        self.at = {}  # fd -> 次に書く位置（lseek で変えたもの）
         self.lock = threading.RLock()
 
     def __getattr__(self, name):  # 記録の要らない関数は、本物の os に渡す
@@ -89,14 +89,14 @@ class Recorder:
             return n
 
     def lseek(self, fd, pos, how):  # Windows では、位置を変えてから書く
-        self.at = pos
+        self.at[fd] = pos
         return os.lseek(fd, pos, how)
 
     def write(self, fd, data):
         with self.lock:
             n = os.write(fd, data)
-            self.add("write", self.fds[fd], self.at, bytes(data[:n]))
-            self.at += n
+            self.add("write", self.fds[fd], self.at[fd], bytes(data[:n]))
+            self.at[fd] += n
             return n
 
     def ftruncate(self, fd, size):

@@ -251,6 +251,9 @@ Cause の中の `null` は省くことがあります。
   一時ファイルに書いて fsync し、`MANIFEST` に改名して、フォルダを fsync する。その後で古いデータファイルを消す。
 - **復元の起点**: 整理の直後の `MANIFEST` を `savepoint-<commit>.dts` として保存する。作成時には `savepoint-0.dts` を置く。
 
+macOS の `fsync` は、ディスクの中の一時的な記憶までしか保証しません。この節の fsync は、macOS では `fcntl` の `F_FULLFSYNC` で行います
+（使えない場所では `fsync`）。
+
 Windows には、フォルダの fsync がありません。ファイルの作成は、そのファイルの書き切り（`FlushFileBuffers`）で、改名は
 `MOVEFILE_WRITE_THROUGH` で確定させます。開いているファイルは消せないので、閉じてから消し、消せなければ次の機会に消します。
 

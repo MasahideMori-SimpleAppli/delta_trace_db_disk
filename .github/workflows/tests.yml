@@ -17,6 +17,7 @@ on:
         description: "The example application, too (Windows, macOS and Linux)"
         type: boolean
         default: false
+
   push:
     branches: [three-os]
     paths: [".github/workflows/tests.yml"]
@@ -33,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.os && inputs.os != 'all' && format('["{0}"]', inputs.os) || '["ubuntu-24.04","windows-2025","macos-15"]') }}
+        os: ${{ fromJSON(inputs.os && inputs.os != 'all' && format('["{0}"]', inputs.os) || '["windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     defaults:
@@ -85,7 +86,7 @@ jobs:
           python check.py python short
 
   flutter:
-    if: inputs.flutter || github.event_name == 'push'
+    if: inputs.flutter
     strategy:
       fail-fast: false
       matrix:

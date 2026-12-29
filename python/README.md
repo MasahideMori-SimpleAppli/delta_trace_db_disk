@@ -98,7 +98,7 @@ A database can be copied to another operating system and opened there. Close it 
 - Windows: `dtdb` and `LocalServer` use a port of 127.0.0.1. Only programs that can read the key in `.delta_trace_db_disk` in the
   home directory of the user can connect. PowerShell 5.1 removes `"` from arguments, so write JSON as `'{\"title\":\"a\"}'`, or pass
   it to `dtdb save tasks -` through stdin in UTF-8.
-- macOS: every commit is written through the cache of the drive (`F_FULLFSYNC`), so a commit takes longer than on Linux.
+- macOS: every commit is written through the cache of the drive (`F_FULLFSYNC`), so a commit can take longer.
 - Do not put a database in a shared directory on a network.
 
 ## Differences from the in-memory version

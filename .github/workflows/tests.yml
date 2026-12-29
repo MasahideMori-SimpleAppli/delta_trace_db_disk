@@ -14,7 +14,7 @@ on:
         options: [all, windows-2025, macos-15, ubuntu-24.04]
         default: all
       flutter:
-        description: "The example application on Windows"
+        description: "The example application, too (Windows, macOS and Linux)"
         type: boolean
         default: false
   push:
@@ -63,6 +63,7 @@ jobs:
           dtdb history
           dtdb stop
           rm -r "$DTDB_PATH"
+          if [ "$RUNNER_OS" = Windows ]; then icacls "$USERPROFILE\\.delta_trace_db_disk"; else ls -ld ~/.delta_trace_db_disk || true; fi
 
       - name: Tests
         if: success() || failure()
@@ -84,45 +85,53 @@ jobs:
           python check.py python short
 
   flutter:
-    if: inputs.flutter
-    runs-on: windows-2025
+    if: inputs.flutter || github.event_name == 'push'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, device: windows, run: "" }
+          - { os: ubuntu-24.04, device: linux, run: "xvfb-run -a" }
+          - { os: macos-15, device: macos, run: "" }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
       FLUTTER_VERSION: "3.50.4"
     defaults:
       run:
         shell: pwsh
+        working-directory: flutter_example
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
 
-      - name: Windows version
-        run: |
-          Get-ComputerInfo | Select-Object OsName, OsVersion, OsBuildNumber, CsNumberOfLogicalProcessors | Format-List
-          Get-Volume | Format-Table DriveLetter, FileSystem, Size
-
       - name: Install Flutter
         run: |
-          git clone --quiet --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git "$env:RUNNER_TEMP\flutter"
-          "$env:RUNNER_TEMP\flutter\bin" >> $env:GITHUB_PATH
-          & "$env:RUNNER_TEMP\flutter\bin\flutter.bat" config --no-analytics --enable-windows-desktop
-          & "$env:RUNNER_TEMP\flutter\bin\flutter.bat" --version
+          git clone --quiet --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git "$env:RUNNER_TEMP/flutter"
+          "$env:RUNNER_TEMP/flutter/bin" >> $env:GITHUB_PATH
+
+      - name: Install the libraries for Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang cmake ninja-build pkg-config libgtk-3-dev xvfb
+
+      # リポジトリにあるのは Windows 用だけなので、他の OS のものはここで作る
+      - name: Prepare
+        run: |
+          flutter config --no-analytics --enable-${{ matrix.device }}-desktop
+          flutter --version
+          if ("${{ matrix.device }}" -ne "windows") { flutter create --platforms=${{ matrix.device }} . }
+          flutter pub get
 
       - name: Tests of the example application, and the longest frame
-        if: success() || failure()
-        working-directory: flutter_example
-        run: |
-          flutter pub get
-          flutter test integration_test/app_test.dart -d windows
+        run: ${{ matrix.run }} flutter test integration_test/app_test.dart -d ${{ matrix.device }}
 
       - name: Hot restart of an application that keeps the database open
         if: success() || failure()
-        working-directory: flutter_example
-        run: dart integration_test/hot_restart.dart windows
+        run: ${{ matrix.run }} dart integration_test/hot_restart.dart ${{ matrix.device }}
 
       - name: Release build of the example application
         if: success() || failure()
-        working-directory: flutter_example
-        run: flutter build windows --release
-
+        run: flutter build ${{ matrix.device }} --release

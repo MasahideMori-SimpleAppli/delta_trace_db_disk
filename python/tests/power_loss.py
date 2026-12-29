@@ -212,6 +212,7 @@ def record(root: str, r: random.Random, commits: int):
         m.os, m.open = rec, rec.builtin_open
     for m in (_files, _logindex):
         m.move = rec.replace
+    full, _files._sync_device = _files._sync_device, lambda fd: False  # macOS でも、記録できる fsync を使う
     _engine.PART_BYTES = r.choice([2000, 1 << 25])
     _engine.UNSYNCED_SECONDS = r.choice([.01, 1])
     _state.BIG_ROW = r.choice([1, 4096])
@@ -269,6 +270,7 @@ def record(root: str, r: random.Random, commits: int):
         _files.fail_point = None
         for m in (_files, _logindex):
             m.move = _move
+        _files._sync_device = full
         for m, k, v in saved:
             if v is None:
                 delattr(m, k)
@@ -295,7 +297,7 @@ def main(seed: int, seconds: float) -> None:
             special = [i + 1 for i, e in enumerate(events) if e[0] in ("rename", "remove", "create", "truncate", "dirsync")]
             for _ in range(150):
                 at = r.choice(special) if r.random() < .5 else r.randrange(len(events) + 1)
-                ntfs = r.random() < .5
+                ntfs = _files.WINDOWS or r.random() < .5  # Windows では、フォルダの書き切りを行わない
                 files = crashed(events[:at], r, ntfs)
                 acked = max((e[1] for e in events[:at] if e[0] == "ack"), default=0)
                 started = max((e[1] for e in events[:at] if e[0] == "start"), default=1)

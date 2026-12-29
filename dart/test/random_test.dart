@@ -14,7 +14,8 @@ void main() {
   test("random queries give the same results as the memory version", () {
     final queries.Count count = {};
     queries.run(1, 15, 1000, count);
-    expect(count["sequences"], greaterThan(5), reason: "$count");
+    // 時間で区切るので、回数はコンピューターの速さで変わる
+    expect(count["sequences"], isPositive, reason: "$count");
   }, timeout: long);
 
   test("power losses", () {
@@ -31,6 +32,6 @@ void main() {
     expect(r.exitCode, 0, reason: "${r.stdout}${r.stderr}");
     final queries.Count count = {};
     await kill.run(1, 15, count, exe, []);
-    expect(count["kills"], greaterThan(3), reason: "$count");
+    expect(count["kills"], isPositive, reason: "$count");
   }, timeout: long);
 }

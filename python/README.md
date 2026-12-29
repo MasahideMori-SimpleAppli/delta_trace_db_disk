@@ -116,6 +116,12 @@ A database can be copied to another operating system and opened there. Close it 
 - `add_listener()` does not create a collection.
 - Problems of the files raise an exception (`DiskDatabaseError` or `OSError`).
 
+## Encryption
+
+The data is saved without encryption. The history and backups also contain deleted and masked values, until the history is
+purged with `purge_history()` (backups made before that still contain them). If necessary, use disk encryption, and limit the users
+who can read the directory.
+
 ## Notes for servers
 
 - The permissions of queries such as `update`, `patch` and `delete` also allow reading, by `returnData`.

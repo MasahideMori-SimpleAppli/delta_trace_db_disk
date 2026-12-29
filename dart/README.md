@@ -40,6 +40,12 @@ With `Permission([...], denyRegex: true)`, queries with `FieldMatchesRegex` (als
 Use `DeltaTraceDiskDatabaseSync` in command line tools. See
 [flutter_example](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/tree/main/flutter_example) for an application.
 
+## Encryption
+
+The data is saved without encryption. The history and backups also contain deleted and masked values, until the history is
+purged with `purgeHistory()` (backups made before that still contain them). If necessary, use disk encryption, and limit the users
+who can read the directory.
+
 ## License
 
 Apache License 2.0

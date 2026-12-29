@@ -69,8 +69,8 @@ db.execute_query(QueryBuilder.add(target="users", add_data=[...], skip_duplicate
 ### 復元と履歴
 
 ```python
-db.restore_to("/tmp/before", commit_id=1200)          # その確定の直後
-db.restore_to("/tmp/yesterday", time=some_datetime)   # その時刻（タイムゾーン付き）
+db.restore_to("restored/before", commit_id=1200)          # その確定の直後
+db.restore_to("restored/yesterday", time=some_datetime)   # その時刻（タイムゾーン付き）
 for h in db.history():                                # 誰が、いつ、何をしたか
     print(h.commit_id, h.time, h.query)               # query はインメモリ版でも再実行できる
 ```

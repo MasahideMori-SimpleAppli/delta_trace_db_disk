@@ -28,7 +28,7 @@ with DeltaTraceDiskDatabase("/var/lib/myapp/db") as db:  # a directory, created 
     result = db.execute_query_object(json_from_client, collection_permissions=permissions)
 
     db.backup("/backup/today")                           # works while the database is in use
-    db.restore_to("/tmp/before", commit_id=1200)         # or time=datetime
+    db.restore_to("restored/before", commit_id=1200)     # or time=datetime
     sp = db.create_savepoint()
     db.purge_history(keep_from=sp)                       # delete the history before the savepoint
     db.purge_history()                                   # delete all history and the old values in the files

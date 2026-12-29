@@ -12,7 +12,7 @@ A disk-based database for servers that executes the same queries as
 - AIs can use it for their own work: search for the reasons of past changes, undo one change, update parts of an item,
   loose text search, an MCP server and a command.
 
-`delta-trace-db` 0.11.3 (below 0.12) and Python 3.12 or later are required. It works on Windows, macOS and Linux.
+`delta-trace-db` 0.11.3 (only the tested version) and Python 3.12 or later are required. It works on Windows, macOS and Linux.
 
 ```sh
 pip install delta-trace-db-disk

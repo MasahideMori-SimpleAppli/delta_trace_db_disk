@@ -15,7 +15,7 @@ applications and command line tools.
 - The files are the same as those of the Python version. Either can open and continue a database made by the other.
 - No other database or native library is needed.
 
-Dart 3.8.1 or later and `delta_trace_db` 0.11.3 (below 0.12) are required. It works on Windows, macOS and Linux.
+Dart 3.8.1 or later and `delta_trace_db` 0.11.3 (only the tested version) are required. It works on Windows, macOS and Linux.
 Android and iOS have not been tested. It does not work on the web.
 
 ```sh

@@ -9,7 +9,7 @@
 
 `delta-trace-db` 0.11.3 に合わせました。**ファイル形式は変わりません。** 前の版のデータベースは、そのまま開けます。
 
-- `delta-trace-db`（Dart は `delta_trace_db`）0.11.3 以上、0.12 未満が要ります。
+- `delta-trace-db`（Dart は `delta_trace_db`）0.11.3 が要ります。内部の処理も使うので、試験をした版だけに絞りました。
 - **`searchText` と `HistoryQuery` の `text` は、1000文字までになりました。** 超えると、クエリが失敗します。長い文章では、データの量に応じて時間がかかるためです。
   Dart版で、「ー」で終わる約3万3千文字以上の言葉を渡すと、例外が起きる不具合もなくなります。
 - `Permission` の `deny_regex`（Dart は `denyRegex`）を真にすると、`FieldMatchesRegex` を含むクエリを断ります。`HistoryQuery` の `item_node`（`itemNode`）も同じです。

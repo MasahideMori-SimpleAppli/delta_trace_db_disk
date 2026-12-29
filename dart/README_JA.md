@@ -13,7 +13,7 @@ Flutter Desktop のアプリと、コマンドのプログラムで使うこと�
 ## 必要なもの
 
 - Dart 3.8.1 以上（Flutter 3.32 以上）。試験をしたのは Dart 3.14 と Flutter 3.50.4 です
-- `delta_trace_db` 0.11.3 以上、0.12 未満
+- `delta_trace_db` 0.11.3（試験をした版だけに対応します）
 
 Windows、macOS、Linux で使えます。Web では使えません。Android と iOS では試していません。
 

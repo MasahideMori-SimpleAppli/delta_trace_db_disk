@@ -15,6 +15,10 @@
 - 公開テストの複製を、新しい版のものに入れ替えます。
   - Python: `python/tests/compat/`。`adapter.py` と `conftest.py` は残します。
   - Dart: `dart/test/compat/`。import を `adapter.dart` に替えます。`adapter.dart` と `listener_and_sort_test.dart` は残します。
+- 依存する版の範囲（`python/pyproject.toml`、`dart/pubspec.yaml`、`flutter_example/pubspec.yaml`）を、新しい版だけに進めます
+  （例: `>=0.11.3,<0.11.4`）。`delta_trace_db` の内部の処理も使うので、試験をした版だけに絞っています。README の「必要なもの」も直します。
+  範囲を進めるまで、両方を使う人は `delta_trace_db` を更新できません。そのため、`delta_trace_db` を出すたびに、
+  下の3つの OS での試験を通してから、このパッケージも出します。
 - 版番号は、`python/pyproject.toml`、`python/src/delta_trace_db_disk/_server.py` の `VERSION`、`dart/pubspec.yaml` の3か所を揃えます。
   「0.11」までは `delta_trace_db` に合わせ、最後の数字は、このパッケージの修正ごとに上げます。
   `CHANGELOG.md` と `dart/CHANGELOG.md`（pub.dev 用、英語）にも、その版の項目を足します。

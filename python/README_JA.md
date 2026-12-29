@@ -13,7 +13,7 @@
 ## 必要なもの
 
 - Python 3.12 以上。Windows、macOS、Linux で使えます。
-- `delta-trace-db` 0.11.3 以上、0.12 未満
+- `delta-trace-db` 0.11.3（試験をした版だけに対応します）
 
 ## 使い方
 

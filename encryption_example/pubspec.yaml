@@ -1,0 +1,15 @@
+name: encryption_example
+description: "An example that encrypts a database of delta_trace_db_disk with AES-GCM."
+publish_to: none
+
+environment:
+  sdk: ^3.13.3
+
+dependencies:
+  delta_trace_db: ">=0.11.3 <0.11.4"
+  delta_trace_db_disk:
+    path: ../dart
+  webcrypto: ^0.6.4
+
+dev_dependencies:
+  lints: ^6.0.0

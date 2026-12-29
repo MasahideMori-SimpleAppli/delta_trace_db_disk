@@ -45,9 +45,25 @@ and `delta_trace_db` correctly without you explaining the API each time.
 
 ## Encryption
 
-The data is saved without encryption. The history and backups also contain deleted and masked values, until the history is
-purged with `purgeHistory()` (backups made before that still contain them). If necessary, use disk encryption, and limit the users
-who can read the directory.
+By default, the data is saved without encryption. To encrypt all files, pass two functions that convert bytes:
+
+```dart
+final db = await DeltaTraceDiskDatabase.open(path, encode: encrypt, decode: decrypt);
+```
+
+[encryption_example](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/tree/main/encryption_example) shows AES-GCM with `webcrypto` (Dart 3.13.3 or later). Databases made with the examples of Python and Dart
+can be opened by each other with the same key.
+
+- Specify them when the database is created, and always after that. To encrypt an existing database, move the contents to a new one with
+  `importDict`. The history is not moved.
+- Backups and restored databases are also encrypted. **`exportFile` writes plain JSON.**
+- If you lose the key, the database and its backups cannot be opened. Keep the key in another safe place.
+- `decode` must fail if the key or the data is wrong, as AES-GCM does. A wrong key is reported as `DecodeException`, and nothing is changed.
+- The names, the sizes and the number of commits can be seen from the files. Replacing files with older ones is not detected.
+- The functions must be synchronous. They are copied to other isolates, so they must not capture objects that cannot be sent.
+
+The history and backups also contain deleted and masked values, until the history is purged with `purgeHistory()` (backups made before
+that still contain them). Limit the users who can read the directory, whether it is encrypted or not.
 
 ## Support
 

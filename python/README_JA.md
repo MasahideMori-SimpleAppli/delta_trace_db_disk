@@ -281,8 +281,26 @@ with DeltaTraceDiskDatabase(path) as db, LocalServer(db, level="read", permissio
 
 ## 暗号化
 
-データは、暗号化せずに保存します。履歴とバックアップには、削除や mask をした値も残ります。履歴の古い値は `purge_history()` で消せますが、
-それより前に作ったバックアップには残ります。必要なら、ディスクの暗号化を使い、フォルダを読めるユーザーを絞ってください。
+何も指定しなければ、暗号化せずに保存します。全てのファイルを暗号化するには、バイト列を変換する関数を2つ渡します。
+
+```python
+db = DeltaTraceDiskDatabase(path, encode=encrypt, decode=decrypt)
+```
+
+[example/encryption.py](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/blob/main/python/example/encryption.py) は、`cryptography`を使った AES-GCM の見本です。Python と Dart の見本で作ったデータベースは、
+同じ鍵で互いに開けます。
+
+- データベースを新しく作るときに指定し、その後も必ず指定します。既にあるデータベースを暗号化するには、新しいデータベースに `import_dict` で
+  中身を移してください。履歴は移りません。
+- バックアップと復元したデータベースも、暗号化されたままです。**`export_file` は、暗号化しない JSON を書きます。**
+- 鍵を失うと、データベースもバックアップも開けません。鍵は、別の安全な場所に保管してください。
+- `decode` は、AES-GCM のように、鍵やデータが違えば必ず失敗するものにしてください。鍵の違いは `DecodeError` で知らせ、何も変更しません。
+- ファイルの名前と大きさ、確定の回数は、暗号化しても分かります。ファイルを古いものに差し替えられたことは、検出できません。
+- 関数は複数のスレッドから同時に呼ばれるので、スレッドセーフにしてください。整理は同じプロセスのスレッドで行うので、その間は検索が少し待つことがあります。
+- `dtdb` コマンドで直接開くことはできません。開いているプログラムの中で `LocalServer` を使うと、つなげます。
+
+履歴とバックアップには、削除や mask をした値も残ります。履歴の古い値は `purge_history()` で消せますが、それより前に作ったバックアップには残ります。
+暗号化するかどうかにかかわらず、フォルダを読めるユーザーを絞ってください。
 
 ## サーバーで使うときの注意
 
@@ -302,6 +320,7 @@ with DeltaTraceDiskDatabase(path) as db, LocalServer(db, level="read", permissio
 | `compact_bytes` | 32 MB | ログがこの大きさになったら、裏で整理する。ログの分の変更はメモリにも載る |
 | `compaction` | `"process"` | 整理を別プロセスで行う。プロセスを作れない環境では `"thread"`。`"manual"` なら `compact()` を呼んだときだけ |
 | `cache_blocks` | 50,000 | 見出しをメモリに持つ塊（最大1000件）の数 |
+| `encode`、`decode` | なし | 読み書きの途中でデータを変換する関数。[暗号化](#暗号化)を見てください |
 
 ## インメモリ版との違い
 

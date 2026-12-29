@@ -124,9 +124,27 @@ A database can be copied to another operating system and opened there. Close it 
 
 ## Encryption
 
-The data is saved without encryption. The history and backups also contain deleted and masked values, until the history is
-purged with `purge_history()` (backups made before that still contain them). If necessary, use disk encryption, and limit the users
-who can read the directory.
+By default, the data is saved without encryption. To encrypt all files, pass two functions that convert bytes:
+
+```python
+db = DeltaTraceDiskDatabase(path, encode=encrypt, decode=decrypt)
+```
+
+[example/encryption.py](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/blob/main/python/example/encryption.py) shows AES-GCM with `cryptography`. Databases made with the examples of Python and Dart
+can be opened by each other with the same key.
+
+- Specify them when the database is created, and always after that. To encrypt an existing database, move the contents to a new one with
+  `import_dict`. The history is not moved.
+- Backups and restored databases are also encrypted. **`export_file` writes plain JSON.**
+- If you lose the key, the database and its backups cannot be opened. Keep the key in another safe place.
+- `decode` must fail if the key or the data is wrong, as AES-GCM does. A wrong key is reported as `DecodeError`, and nothing is changed.
+- The names, the sizes and the number of commits can be seen from the files. Replacing files with older ones is not detected.
+- The functions are called from multiple threads, so they must be thread-safe. Compaction is done in a thread of the same process, so
+  queries can wait for a short time during it.
+- The command `dtdb` cannot open such a database directly. Use `LocalServer` in the program that has opened it.
+
+The history and backups also contain deleted and masked values, until the history is purged with `purge_history()` (backups made before
+that still contain them). Limit the users who can read the directory, whether it is encrypted or not.
 
 ## Notes for servers
 

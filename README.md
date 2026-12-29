@@ -9,6 +9,7 @@ A disk-based version of DeltaTraceDB, for servers (Python) and for desktop appli
 - `dart/`: the Dart package, for Flutter Desktop and command line tools. See [dart/README.md](dart/README.md).
   Both packages work on Windows, macOS and Linux, and read and write the same files.
 - `flutter_example/`: a small Flutter application for Windows that uses the Dart package.
+- `encryption_example/`: an example in Dart that encrypts a database with AES-GCM. The one for Python is `python/example/encryption.py`.
 - `docs/FORMAT.md`: the file format (Japanese). It does not depend on a language.
 - `format_data/`: sample databases and their expected contents, with small example readers in Python and Dart.
 - `check.py`: runs the tests of both packages on Windows, macOS or Linux.
@@ -28,6 +29,7 @@ DeltaTraceDB のディスク保存版です。サーバー（Python）と、デ�
 - `dart/`: Dart のパッケージ。Flutter Desktop とコマンドのプログラム用。使い方は [dart/README_JA.md](dart/README_JA.md)。
   どちらも Windows、macOS、Linux で使え、同じファイルを読み書きします
 - `flutter_example/`: Dart のパッケージを使う、Windows 用の小さな Flutter アプリ
+- `encryption_example/`: データベースを AES-GCM で暗号化する、Dart の見本。Python の見本は `python/example/encryption.py`
 - `check.py`: Python版と Dart版の試験をまとめて行うもの。Windows、macOS、Linux で動きます
 - `check_windows.bat`: Windows の PC で、Dart版と見本のアプリの試験をまとめて行うもの
 - `docs/FORMAT.md`: ファイル形式の仕様書。言語に依存しません

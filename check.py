@@ -87,6 +87,10 @@ def main(parts):
                           for k in ("queries", "extra")])
                 together([(f"cross {k} encoded", cross("cross.py", k, "alternate", exe("driver"), seed, "40"), DART, encoded)
                           for k in ("queries", "extra")])
+        if dart and "long" in parts:
+            example = os.path.join(ROOT, "encryption_example")
+            run("encryption example, pub get", [dart, "pub", "get"], example)
+            run("encryption example", [dart, "run", "bin/encryption_example.dart"], example)
         if "bench" in parts:
             for kind in ("memory", "disk"):
                 if py:

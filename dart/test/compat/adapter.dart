@@ -8,10 +8,9 @@ import 'package:delta_trace_db/delta_trace_db.dart' as memory;
 import 'package:delta_trace_db/delta_trace_db.dart'
     show Collection, RawQueryBuilder;
 import 'package:delta_trace_db_disk/delta_trace_db_disk.dart';
+import 'package:test/test.dart' show addTearDown;
 
 export 'package:delta_trace_db/delta_trace_db.dart' hide DeltaTraceDatabase;
-
-final List<(Directory, DeltaTraceDiskDatabaseSync)> _open = [];
 
 class DeltaTraceDatabase extends DeltaTraceDiskDatabaseSync {
   static const String className = memory.DeltaTraceDatabase.className;
@@ -20,14 +19,12 @@ class DeltaTraceDatabase extends DeltaTraceDiskDatabaseSync {
   DeltaTraceDatabase._(super.path) : super(sync: false);
 
   factory DeltaTraceDatabase() {
-    while (_open.length >= 100) {
-      final (dir, db) = _open.removeAt(0);
-      db.close();
-      dir.deleteSync(recursive: true);
-    }
     final dir = Directory.systemTemp.createTempSync("dtdb_compat_");
     final db = DeltaTraceDatabase._("${dir.path}/db");
-    _open.add((dir, db));
+    addTearDown(() {
+      db.close();
+      dir.deleteSync(recursive: true);
+    });
     return db;
   }
 

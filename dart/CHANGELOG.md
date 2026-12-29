@@ -1,3 +1,9 @@
+## 0.11.3+1
+
+* Added `encode` and `decode` to `DeltaTraceDiskDatabase.open`. They convert all files, for example to encrypt them. An example with AES-GCM is in [encryption_example](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/blob/main/encryption_example/lib/aes_gcm.dart). The file format of databases without them does not change.
+* `verify` now also finds damage at the beginning of older log files.
+* Improved the documentation.
+
 ## 0.11.3
 
 * The first version on pub.dev. It requires delta_trace_db 0.11.3.

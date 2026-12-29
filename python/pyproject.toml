@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "delta-trace-db-disk"
-version = "0.11.3"
+version = "0.11.3.post1"
 description = "A disk-based database that executes the same queries as delta-trace-db."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -35,4 +35,4 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests"]
 testpaths = ["tests/test_database.py", "tests/test_compat.py", "tests/test_format.py", "tests/test_extra.py", "tests/test_ai_features.py",
-             "tests/test_files.py", "tests/test_server.py"]
+             "tests/test_files.py", "tests/test_server.py", "tests/test_encoding.py"]

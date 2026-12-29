@@ -1,8 +1,11 @@
 # 変更履歴
 
-版は言語ごとに付けます。0.6.0 から 0.7.1 は、Python版と Dart版の両方です。
+版の「0.11」までは、対応する `delta_trace_db` の版に合わせます。最後の数字は、このパッケージの修正ごとに上げるので、同じとは限りません。
+0.6.0 からの版は、Python版と Dart版の両方です。
 
-## 0.7.1
+## 0.11.3
+
+最初の公開版です。`delta_trace_db` の版と対応が分かるように、0.7.0 の次を 0.11.3 にしました。
 
 `delta-trace-db` 0.11.3 に合わせました。**ファイル形式は変わりません。** 前の版のデータベースは、そのまま開けます。
 
@@ -42,7 +45,7 @@ Python版も Dart版も、Windows、macOS、Linux で使えるようになりま
 - `delta-trace-db`（Dart は `delta_trace_db`）0.11.1 以上、0.12 未満が要ります。
 - `delta_trace_db` に同じものが入ったので、`ExtraQuery`、`EnumExtraQueryType`、`ExtraQueryResult` と、このパッケージの `FieldUpdate`、
   `EnumFieldUpdateType` を無くしました。`RawQueryBuilder.patch(...).build()` などと、`QueryResult` を使ってください。書き換えの表は、
-  [Python版](python/README_JA.md) と [Dart版](dart/README_JA.md) の説明にあります。JSON の形は同じです。
+  [前の版からの更新](docs/UPDATING.md)にあります。JSON の形は同じです。
 - **`patch`、`patchOne`、`upsert`、`searchText` は、それぞれの権限が要ります。** 0.5.0 では、`update`、`add`、`search` の権限で使えました。
   `delta_trace_db` と同じにしたものです。`patch` は、項目を消すこともできるためです。
 - JSON のクエリの値が間違っているときは、`QueryFormatError` になり、どこがどう間違いかを知らせます。
@@ -76,4 +79,4 @@ Python版も Dart版も、Windows、macOS、Linux で使えるようになりま
 
 ## 0.5.0 まで
 
-[python/README_JA.md](python/README_JA.md) の「前の版からの更新」にあります。
+[docs/UPDATING.md](docs/UPDATING.md) にあります。

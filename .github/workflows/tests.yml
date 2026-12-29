@@ -1,8 +1,7 @@
 # Windows、macOS、Linux で、Python 版と Dart 版の試験を行う。
 #
-# 非公開のリポジトリでは無料枠の時間を使うので、普段の push では動かさない。
+# 時間がかかるので、普段の push では動かさない。
 # Actions の画面で「tests」を選び、「Run workflow」でブランチと OS を選んで動かす。
-# macOS の1分は、Linux の約10分、Windows の約6分として数えられる。
 name: tests
 
 on:

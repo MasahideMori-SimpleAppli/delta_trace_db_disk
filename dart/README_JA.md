@@ -19,25 +19,11 @@ Windows、macOS、Linux で使えます。Web では使えません。Android �
 
 ## 組み込み方
 
-フォルダか Git のリポジトリを指定します。
-
-```yaml
-dependencies:
-  delta_trace_db: ^0.11.3
-  delta_trace_db_disk:
-    path: ../delta_trace_db_disk/dart
-  path_provider: ^2.1.0
+```sh
+flutter pub add delta_trace_db delta_trace_db_disk path_provider
 ```
 
-Git から直接取り込むときは、`path:` の代わりに次のように書きます。
-
-```yaml
-  delta_trace_db_disk:
-    git:
-      url: https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk.git
-      path: dart
-      ref: main
-```
+コマンドのプログラムでは、`dart pub add delta_trace_db delta_trace_db_disk` とします。
 
 ## 使い方
 
@@ -202,6 +188,11 @@ final r = await db.executeQuery(
 ); // 点は r.scores
 ```
 
+`searchText` と `HistoryQuery` の `text` は、1000文字までです。超えると、クエリが失敗します。
+
+権限を使うときは、`Permission([...], denyRegex: true)` にすると、`FieldMatchesRegex` を含むクエリ（`HistoryQuery` の `itemNode` も）を
+断ります。時間のかかる正規表現で処理が止まることを防げます。
+
 細かい決まりは Python版と同じです。[python/README_JA.md](../python/README_JA.md) を参照してください。
 
 ### 試し実行、警告、概要、結果の大きさ
@@ -230,36 +221,6 @@ await db.stats();  // ファイルの大きさ、整理の状況、開いたと�
 ```
 
 記録は、パッケージ `logging` の `delta_trace_db_disk` という名前で出ます。
-
-## 前の版からの更新
-
-ファイル形式は変わらないので、前の版のデータベースは、そのまま開けます。
-
-### 0.7.0 から
-
-- `searchText` と `HistoryQuery` の `text` は、1000文字までになりました。超えると、クエリが失敗します。
-- `Permission([...], denyRegex: true)` にすると、`FieldMatchesRegex` を含むクエリ（`HistoryQuery` の `itemNode` も）を断ります。
-  時間のかかる正規表現でサーバーが止まることを防げます。
-
-### 0.6.0 から
-
-`delta_trace_db` 0.11.3 以上が要ります。使い方は変わりません。
-
-### 0.5.0 から
-
-| 0.5.0 | 0.6.0 |
-|---|---|
-| `ExtraQuery.patch(...)` | `RawQueryBuilder.patch(...).build()`。`patchOne`、`searchText` も同じ |
-| `ExtraQuery.upsert(addData: ...)` | `RawQueryBuilder.upsert(rawAddData: ...).build()` |
-| `FieldUpdate`、`EnumFieldUpdateType` | 同じ名前で、`delta_trace_db` のものを使う |
-| `ExtraQueryResult` | `QueryResult`。`scores` もここにある |
-| `q.extraType` | `q.type`（`EnumQueryType.patch` など） |
-
-- 権限を使っている場合は、`patch`、`patchOne`、`upsert`、`searchText` のそれぞれの権限を足してください。
-  0.5.0 では、`update`、`add`、`search` の権限で使えました。
-- JSON のクエリの値が間違っているときは、`QueryFormatError`（`ArgumentError` の一種）になり、どこがどう間違いかを知らせます。
-
-直した不具合は [CHANGELOG.md](../CHANGELOG.md) にあります。
 
 ## 設定（`open` の引数）
 
@@ -324,6 +285,10 @@ await db.stats();  // ファイルの大きさ、整理の状況、開いたと�
   それでも消せないものは、次の整理か、次に開いたときに消します。`purgeHistory()` だけは、消せなかったことを例外で知らせます。
 - macOS と iOS では、確定のたびに、ディスクの中の一時的な記憶より先まで書き切ります（`F_FULLFSYNC`）。電源断でも変更が残りますが、
   1回の確定にかかる時間は長くなることがあります。
+
+## 変更点
+
+[CHANGELOG.md](../CHANGELOG.md) にあります。前の版から更新するときの注意は [docs/UPDATING.md](../docs/UPDATING.md) を参照してください。
 
 ## 開発
 

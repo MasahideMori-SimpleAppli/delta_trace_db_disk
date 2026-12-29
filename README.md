@@ -12,9 +12,10 @@ A disk-based version of DeltaTraceDB, for servers (Python) and for desktop appli
 - `docs/FORMAT.md`: the file format (Japanese). It does not depend on a language.
 - `format_data/`: sample databases and their expected contents, with small example readers in Python and Dart.
 - `check.py`: runs the tests of both packages on Windows, macOS or Linux.
+- `docs/UPDATING.md`: notes on updating from older versions (Japanese).
 - `docs/DEVELOPMENT.md`: notes for people who change the packages (Japanese).
 
-The Python and Dart packages have their own version numbers.
+The first two numbers of the version (0.11) are the same as those of the supported `delta_trace_db`. The last number can be different.
 
 [CHANGELOG.md](CHANGELOG.md) lists the changes (Japanese).
 
@@ -30,9 +31,10 @@ DeltaTraceDB のディスク保存版です。サーバー（Python）と、デ�
 - `check_windows.bat`: Windows の PC で、Dart版と見本のアプリの試験をまとめて行うもの
 - `docs/FORMAT.md`: ファイル形式の仕様書。言語に依存しません
 - `format_data/`: 見本のデータベースと、読めるべき中身。Python と Dart の小さな読み取り例もあります
+- `docs/UPDATING.md`: 前の版から更新するときの注意
 - `docs/DEVELOPMENT.md`: パッケージを変更する人のための説明
 
-版の番号は、Python版と Dart版で別々に付けます。変更点は [CHANGELOG.md](CHANGELOG.md) にあります。
+版の番号の「0.11」までは、対応する `delta_trace_db` と同じです。最後の数字は、同じとは限りません。変更点は [CHANGELOG.md](CHANGELOG.md) にあります。
 
 ## License
 

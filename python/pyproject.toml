@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "delta-trace-db-disk"
-version = "0.7.1"
+version = "0.11.3"
 description = "A disk-based database that executes the same queries as delta-trace-db."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -12,6 +12,19 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Masahide Mori" }]
 dependencies = ["delta-trace-db>=0.11.3,<0.12"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+]
+
+[project.urls]
+Homepage = "https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk"
+Changelog = "https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/blob/main/CHANGELOG.md"
 
 [project.scripts]
 dtdb = "delta_trace_db_disk.__main__:main"

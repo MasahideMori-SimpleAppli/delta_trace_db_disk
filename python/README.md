@@ -1,6 +1,6 @@
 # delta_trace_db_disk
 
-(ja) 日本語版の説明は [README_JA.md](README_JA.md) です。
+(ja) 日本語版の説明は [README_JA.md](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/blob/main/python/README_JA.md) です。
 
 A disk-based database for servers that executes the same queries as
 [delta_trace_db](https://pypi.org/project/delta-trace-db/).
@@ -13,6 +13,10 @@ A disk-based database for servers that executes the same queries as
   loose text search, an MCP server and a command.
 
 `delta-trace-db` 0.11.3 (below 0.12) and Python 3.12 or later are required. It works on Windows, macOS and Linux.
+
+```sh
+pip install delta-trace-db-disk
+```
 
 ```python
 from delta_trace_db import *
@@ -47,6 +51,7 @@ r = db.execute_dry_run(DryRunQuery(query))   # what would change. Nothing is cha
 
 - `search_text` also finds words with other okurigana (取消 and 取り消し) with a slightly lower score. It does not know the
   meaning of words, so join synonyms with `|`, such as `"delete|remove|erase"`. They are counted as one word.
+  `text` can have up to 1000 characters, also in `HistoryQuery`.
 - Items that were appended to the end of a list can be undone even if others have appended more after them.
 - Changes in one transaction are undone together, so change things that belong together, such as details and their total,
   in one transaction.
@@ -117,29 +122,6 @@ A database can be copied to another operating system and opened there. Close it 
 - Do not allow `FieldMatchesRegex` in queries from untrusted users. A slow pattern can block the whole server.
   With `Permission([...], deny_regex=True)`, such queries (also `item_node` of `HistoryQuery`) are not permitted.
 
-## Updating from older versions
-
-- Databases made by older versions can be opened as they are.
-- From 0.7.1, `text` of `search_text` and `HistoryQuery` can have up to 1000 characters. The query fails if it is longer.
-- From 0.6.0, `delta-trace-db` 0.11.3 or later is required. `max_result_bytes` counts floats as the Dart version writes them,
-  so the number of returned items can change if they have very large or very small floats, such as `1e16`.
-- From 0.5.0, `ExtraQuery`, `ExtraQueryResult` and the `FieldUpdate` of this package were removed, because `delta-trace-db` has them now: use
-  `RawQueryBuilder.patch(...).build()` and so on, and `QueryResult`. **Review the permissions**: `patch`, `patchOne`, `upsert` and
-  `searchText` need their own. Wrong values in JSON raise `QueryFormatError` (a `ValueError`) that says where the mistake is.
-  The file format did not change. See [CHANGELOG.md](../CHANGELOG.md) (Japanese) for the fixed bugs.
-- From 0.4.0, `search_text` can return more items, because it also finds words with other okurigana. The database can be
-  opened by 0.4.0 again until a `patch` changes a part of an item of 4 KB or more (file format 4). After that, older
-  versions raise `UnsupportedFormatError`. The files `log-*.dtx` and `data-*.dtt` only make searches and undos faster.
-  They are made again when needed.
-- From 0.3.0, only features were added. The database can be opened by 0.3.0 again until an undo puts deleted items back
-  (file format 3). After `patch` or `upsert` is used, `history()` of 0.3.0 raises an exception at those commits, but the
-  contents and `restore_to` are correct.
-- From 0.2.0 or older, queries follow the rules of `delta-trace-db` 0.10.1. In particular, conditions that use `datetime_`
-  with a string can now match items, so check such `update` and `delete` queries. See the
-  [changelog](https://pub.dev/packages/delta_trace_db/changelog). Once NaN or infinity is saved, 0.2.0 refuses to open it.
-- `restore_to` always restores the contents of that time. Executing a query of the history again can give a different
-  result if it was recorded by an older version.
-
 ## Limits
 
 - Searches without an index, sorting and aggregation take time in proportion to the number of items.
@@ -149,7 +131,7 @@ A database can be copied to another operating system and opened there. Close it 
   nearest savepoint.
 - Reading an item reads all of its lists, even though appending to a long list only saves what was appended.
 
-See [docs/FORMAT.md](../docs/FORMAT.md) (Japanese) for the file format, and [README_JA.md](README_JA.md) for the settings,
+See the [changelog](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/blob/main/CHANGELOG.md) (Japanese) for the changes, [docs/FORMAT.md](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/blob/main/docs/FORMAT.md) (Japanese) for the file format, and [README_JA.md](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/blob/main/python/README_JA.md) for the settings,
 benchmarks and tests.
 
 ## License

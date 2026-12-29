@@ -15,6 +15,9 @@
 - 公開テストの複製を、新しい版のものに入れ替えます。
   - Python: `python/tests/compat/`。`adapter.py` と `conftest.py` は残します。
   - Dart: `dart/test/compat/`。import を `adapter.dart` に替えます。`adapter.dart` と `listener_and_sort_test.dart` は残します。
+- 版番号は、`python/pyproject.toml`、`python/src/delta_trace_db_disk/_server.py` の `VERSION`、`dart/pubspec.yaml` の3か所を揃えます。
+  「0.11」までは `delta_trace_db` に合わせ、最後の数字は、このパッケージの修正ごとに上げます。
+  `CHANGELOG.md` と `dart/CHANGELOG.md`（pub.dev 用、英語）にも、その版の項目を足します。
 - インメモリ版との比較（`random_queries`）と、Python版と Dart版の比較（`dart/test/cross/cross.py`）を行います。
 
 ## 3つの OS での試験
@@ -24,8 +27,7 @@
 - **手元**: `python check.py` で、今の OS の試験をまとめて行います。`delta-trace-db` と `pytest`、Dart の試験には `dart` が要ります。
   片方だけなら `python check.py python` のように指定します。
 - **GitHub**: Actions の「tests」を選び、「Run workflow」でブランチを選んで動かします。1つの OS だけを選ぶこともできます。
-  非公開のリポジトリでは無料枠を使い、macOS の1分は Linux の約10分、Windows の約6分に当たります。
-  そのため、push では動きません。
+  時間がかかるので、push では動きません。
 
 OS によって違うところは、次のファイルにまとめています。
 

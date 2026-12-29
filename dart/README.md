@@ -12,7 +12,8 @@ applications and command line tools.
 - The history is kept. You can restore any past point, or undo only one commit.
   `HistoryQuery` and `UndoQuery` are only available in this package, which keeps the history in the database.
   With `delta_trace_db`, the history can be read from the executed queries if your application or server saves them.
-- The files are the same as those of the Python version. Either can open and continue a database made by the other.
+- There is a Python version for servers. The files are the same, so either can open and continue a database made by the other.  
+  → https://pypi.org/project/delta-trace-db-disk/
 - No other database or native library is needed.
 
 Dart 3.8.1 or later and `delta_trace_db` 0.11.3 (only the tested version) are required. It works on Windows, macOS and Linux.

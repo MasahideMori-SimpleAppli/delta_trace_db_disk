@@ -11,6 +11,9 @@ A disk-based database for servers that executes the same queries as
 - The history is kept, and the contents at any past commit can be restored.
 - AIs can use it for their own work: search for the reasons of past changes, undo one change, update parts of an item,
   loose text search, an MCP server and a command.
+- There is a Dart version for Flutter Desktop applications and command line tools. The files are the same, so either can open and
+  continue a database made by the other.  
+  → https://pub.dev/packages/delta_trace_db_disk
 
 `delta-trace-db` 0.11.3 (only the tested version) and Python 3.12 or later are required. It works on Windows, macOS and Linux.
 

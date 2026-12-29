@@ -5,8 +5,8 @@
 A disk-based version of DeltaTraceDB, for servers (Python) and for desktop applications (Dart). It executes the same queries as
 [delta_trace_db](https://pypi.org/project/delta-trace-db/).
 
-- `python/`: the Python package. See [python/README.md](python/README.md).
-- `dart/`: the Dart package, for Flutter Desktop and command line tools. See [dart/README.md](dart/README.md).
+- `python/`: the Python package ([PyPI](https://pypi.org/project/delta-trace-db-disk/)). See [python/README.md](python/README.md).
+- `dart/`: the Dart package ([pub.dev](https://pub.dev/packages/delta_trace_db_disk)), for Flutter Desktop and command line tools. See [dart/README.md](dart/README.md).
   Both packages work on Windows, macOS and Linux, and read and write the same files.
 - `flutter_example/`: a small Flutter application for Windows that uses the Dart package.
 - `encryption_example/`: an example in Dart that encrypts a database with AES-GCM. The one for Python is `python/example/encryption.py`.
@@ -25,8 +25,8 @@ The version number is the same as that of the supported `delta_trace_db`. Update
 
 DeltaTraceDB のディスク保存版です。サーバー（Python）と、デスクトップのアプリ（Dart）で使え、`delta_trace_db` と同じクエリを実行します。
 
-- `python/`: Python のパッケージ。使い方は [python/README_JA.md](python/README_JA.md)
-- `dart/`: Dart のパッケージ。Flutter Desktop とコマンドのプログラム用。使い方は [dart/README_JA.md](dart/README_JA.md)。
+- `python/`: Python のパッケージ（[PyPI](https://pypi.org/project/delta-trace-db-disk/)）。使い方は [python/README_JA.md](python/README_JA.md)
+- `dart/`: Dart のパッケージ（[pub.dev](https://pub.dev/packages/delta_trace_db_disk)）。Flutter Desktop とコマンドのプログラム用。使い方は [dart/README_JA.md](dart/README_JA.md)。
   どちらも Windows、macOS、Linux で使え、同じファイルを読み書きします
 - `flutter_example/`: Dart のパッケージを使う、Windows 用の小さな Flutter アプリ
 - `encryption_example/`: データベースを AES-GCM で暗号化する、Dart の見本。Python の見本は `python/example/encryption.py`

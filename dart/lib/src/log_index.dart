@@ -9,6 +9,7 @@ import 'dart:io' show ZLibCodec, FileSystemException;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'coded.dart';
 import 'crc32.dart';
 import 'errors.dart';
 import 'files.dart';
@@ -32,9 +33,9 @@ String indexName(int n) => "log-${n.toString().padLeft(8, "0")}.dtx";
 /// 見出しの長さも含めた CRC
 int _crc(int n, Uint8List body) => crc32(body, crc32(u32Bytes([n])));
 
-void makeIndex(String path, int n, LogIndex index, int logSize) {
+void makeIndex(String path, int n, LogIndex index, int logSize, Io io) {
   final String p = join(path, indexName(n));
-  writeFile("$p.tmp", index.encode(logSize));
+  io.write("$p.tmp", index.encode(logSize));
   point("log_indexed");
   rename("$p.tmp", p);
 }
@@ -250,11 +251,13 @@ class LogIndex {
   }
 
   /// 無い、壊れている、別のログのもの、のどれかなら null
-  static LogIndex? load(String path, int logSize) {
+  static LogIndex? load(String path, int logSize, Io io) {
     final Uint8List b;
     try {
-      b = readFile(path);
+      b = io.read(path);
     } on FileSystemException {
+      return null;
+    } on DiskDatabaseException {
       return null;
     }
     if (b.length < 16 || indexOf(b, _magic) != 0) return null;

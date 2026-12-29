@@ -15,7 +15,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 from delta_trace_db_disk import _format as fmt
 from delta_trace_db_disk._coded import PLAIN, Plain
 from delta_trace_db_disk._files import move, point
-from delta_trace_db_disk.errors import CorruptedError
+from delta_trace_db_disk.errors import CorruptedError, DecodeError
 
 MAGIC = b"DTDBIDX2"
 _HEAD = struct.Struct("<8sII")  # 目印, CRC, 見出しの長さ
@@ -172,7 +172,7 @@ class LogIndex:
         """無い、壊れている、別のログのもの、のどれかなら None"""
         try:
             b = io.read_file(path)
-        except (OSError, CorruptedError):
+        except (OSError, CorruptedError, DecodeError):
             return None
         if len(b) < _HEAD.size:
             return None

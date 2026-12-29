@@ -22,6 +22,7 @@ import 'package:delta_trace_db_disk/src/sizes.dart' as sizes;
 import 'package:logging/logging.dart';
 
 import 'crash_model.dart';
+import 'encoding.dart';
 import 'random_queries.dart' show Count, Pick, add, content, difference;
 
 const int page = 4096;
@@ -466,6 +467,7 @@ void run(int seed, double seconds, Count count, {int losses = 150}) {
 }
 
 void main(List<String> args) {
+  useEncoding(args);
   final Count count = {};
   run(int.parse(args[0]), double.parse(args[1]), count);
   // ignore: avoid_print

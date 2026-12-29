@@ -29,7 +29,7 @@ int copyTo(
   if (dir.existsSync() && namesIn(dir.path).isNotEmpty) {
     throw FileSystemException("The directory is not empty", dest);
   }
-  final Map<int, Map<String, dynamic>> sps = savepointsOf(p.path);
+  final Map<int, Map<String, dynamic>> sps = savepointsOf(p.path, p.io);
   int last = p.log, stop = p.size;
   if (commit == null && time == null) {
     commit = p.commit;
@@ -60,22 +60,32 @@ int copyTo(
       .fold(from, math.min);
   for (int n = first; n <= math.max(last, from); n++) {
     if (n > last) {
-      writeFile(join(to, logName(n)), logHeader); // 起点の後に確定が無い
+      p.io.write(join(to, logName(n)), logHeader); // 起点の後に確定が無い
       continue;
     }
-    _copy(p.path, logName(n), to, n == last ? stop : null);
+    _copy(p.path, logName(n), to, n == last ? _physical(p, n, stop) : null);
     if (n < last && exists(join(p.path, indexName(n)))) {
       _copy(p.path, indexName(n), to);
     }
   }
   keep.forEach(
-    (c, m) => writeFile(join(to, savepointName(c)), encodeManifest(m)),
+    (c, m) => p.io.write(join(to, savepointName(c)), encodeManifest(m)),
   );
-  writeFile(join(to, "MANIFEST.0.tmp"), encodeManifest(start));
+  p.io.write(join(to, "MANIFEST.0.tmp"), encodeManifest(start));
   syncDir(to);
   replaceFile(join(to, "MANIFEST.0.tmp"), join(to, "MANIFEST"));
   syncDir(dir.parent.path);
   return until;
+}
+
+/// ログの先頭から [size] バイトまでの分が、ファイルの中で占める大きさ。
+int _physical(Position p, int n, int size) {
+  final f = p.io.open(join(p.path, logName(n)), size);
+  try {
+    return f.physical(size);
+  } finally {
+    f.close();
+  }
 }
 
 void _copy(String from, String name, String to, [int? size]) {
@@ -124,7 +134,10 @@ void _copy(String from, String name, String to, [int? size]) {
   int log = best["log"];
   (int, int, int) found = (best["commit"], log, logHeader.length);
   for (; log <= p.log; log++) {
-    final f = ReadFile(join(p.path, logName(log)));
+    final f = p.io.open(
+      join(p.path, logName(log)),
+      log == p.log ? p.size : null,
+    );
     try {
       final r = LogReader(f, log == p.log ? p.size : f.length);
       while (r.pos < r.size) {
@@ -147,7 +160,7 @@ void _copy(String from, String name, String to, [int? size]) {
 /// 全てのファイルの CRC と、履歴の連続を確かめる。問題の一覧を返す（空なら正常）。
 List<String> verify(Position p) {
   final List<String> bad = [];
-  final Map<int, Map<String, dynamic>> sps = savepointsOf(p.path);
+  final Map<int, Map<String, dynamic>> sps = savepointsOf(p.path, p.io);
   final Map<String, ReadFile?> open = {};
   final Set<(String, int)> seen = {};
   for (final m in [...sps.values, p.manifest]) {
@@ -155,12 +168,14 @@ List<String> verify(Position p) {
       final String name = m["files"]["${ref[0]}"];
       if (!seen.add((name, ref[1]))) continue;
       try {
-        final f = open.putIfAbsent(name, () => ReadFile(join(p.path, name)));
+        final f = open.putIfAbsent(name, () => p.io.open(join(p.path, name)));
         final b = f!.read(ref[1], ref[2]);
         if (b.length != ref[2] || crc32(b) != ref[3]) {
           bad.add("$name: damaged at ${ref[1]}");
         }
       } on FileSystemException catch (e) {
+        bad.add("$name: $e");
+      } on DiskDatabaseException catch (e) {
         bad.add("$name: $e");
       }
     }
@@ -171,9 +186,10 @@ List<String> verify(Position p) {
   int done = sps.keys.first;
   try {
     for (int n = sps[done]!["log"]; n <= p.log; n++) {
-      final f = ReadFile(join(p.path, logName(n)));
+      final f = p.io.open(join(p.path, logName(n)), n == p.log ? p.size : null);
       try {
         final r = LogReader(f, n == p.log ? p.size : f.length);
+        if (!r.headerOk()) bad.add("${logName(n)} is damaged at 0.");
         while (r.pos < r.size) {
           final int at = r.pos;
           final Frame? fr = r.next();
@@ -194,6 +210,8 @@ List<String> verify(Position p) {
       }
     }
   } on FileSystemException catch (e) {
+    bad.add("$e");
+  } on DecodeException catch (e) {
     bad.add("$e");
   }
   return bad;
@@ -257,7 +275,7 @@ void export(Position p, String path) {
   final List<ReadFile> logs = [];
   try {
     (p.manifest["files"] as Map<String, dynamic>).forEach(
-      (k, name) => open[int.parse(k)] = ReadFile(join(p.path, name)),
+      (k, name) => open[int.parse(k)] = p.io.open(join(p.path, name)),
     );
     final state = DbState()
       ..load(
@@ -266,7 +284,7 @@ void export(Position p, String path) {
         names: {for (final c in p.manifest["cols"]) c["name"]},
       );
     for (int n = p.manifest["log"]; n <= p.log; n++) {
-      final f = ReadFile(join(p.path, logName(n)));
+      final f = p.io.open(join(p.path, logName(n)), n == p.log ? p.size : null);
       logs.add(f);
       final (_, complete) = state.replayLog(f, n == p.log ? p.size : f.length);
       if (!complete) throw CorruptedException("${logName(n)} is damaged.");

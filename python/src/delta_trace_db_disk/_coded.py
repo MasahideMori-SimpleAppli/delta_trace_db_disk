@@ -21,7 +21,7 @@ from delta_trace_db_disk.errors import CorruptedError, DecodeError, WriteFailedE
 
 MAGIC = b"DTDBENC1"
 MARK = b"DTRC"
-_HEAD = struct.Struct("<4sQIII")  # 目印, 元の位置, 元の大きさ, 変換後の大きさ, ここまでの CRC
+_HEAD = struct.Struct("<4sQIIII")  # 目印, 元の位置, 元の大きさ, 変換後の大きさ, 変換後の CRC, ここまでの CRC
 CHUNK = 1 << 16
 _CACHE = 64  # 元に戻したものを持つ区切りの数
 _ids = itertools.count()
@@ -96,13 +96,10 @@ class Coded(Plain):
         f = self.open(path)
         if f.length() != f.used():
             raise CorruptedError("MANIFEST is damaged.")
-        try:
-            ok = f.read(0, 7) == b"DTDBMAN"
-        except CorruptedError as e:
-            raise DecodeError("decode could not read MANIFEST. The key may be wrong, or the file is damaged: "
-                              f"{e.__cause__!r}") from e
-        if not ok:
-            raise DecodeError("decode returned wrong data for MANIFEST. The key may be wrong, or the file is damaged.")
+        if f.read(0, 7) != b"DTDBMAN":
+            if f.intact(0):
+                raise DecodeError("decode returned wrong data for MANIFEST. The key may be wrong.")
+            raise CorruptedError("MANIFEST is damaged.")
 
     def open(self, path: str, limit: Optional[int] = None) -> "CodedFile":
         return CodedFile(path, self, limit)
@@ -126,20 +123,13 @@ class Coded(Plain):
                 b = bytes(memoryview(self._encode(part)))
             except Exception as e:
                 raise WriteFailedError(f"The change was not saved, because encode failed: {e!r}") from e
-            h = _HEAD.pack(MARK, pos + i, len(part), len(b), 0)[:-4]
+            h = _HEAD.pack(MARK, pos + i, len(part), len(b), zlib.crc32(b), 0)[:-4]
             out += [h, struct.pack("<I", zlib.crc32(h)), b]
             sizes.append((len(part), len(b)))
         return Encoded(b"".join(out), sizes)
 
-    def decode(self, b: bytes, n: int, where: str) -> bytes:
-        """区切りを元に戻す。n は元の大きさ。"""
-        try:
-            b = bytes(memoryview(self._decode(b)))
-        except Exception as e:
-            raise CorruptedError(f"decode failed: {where}") from e
-        if len(b) != n:
-            raise CorruptedError(f"decode returned {len(b)} bytes instead of {n}: {where}")
-        return b
+    def decode(self, b: bytes) -> bytes:
+        return bytes(memoryview(self._decode(b)))
 
     def write(self, fd: int, file: "CodedFile", data: Encoded, pos: int) -> None:
         at = file.cut(pos)
@@ -216,7 +206,7 @@ class CodedFile(ReadFile):
     @staticmethod
     def _head(b: bytes, i: int) -> Optional[Tuple[int, int, int]]:
         """正しい見出しなら (元の位置, 元の大きさ, 変換後の大きさ)"""
-        mark, off, n, m, crc = _HEAD.unpack_from(b, i)
+        mark, off, n, m, _, crc = _HEAD.unpack_from(b, i)
         ok = mark == MARK and 0 < n <= CHUNK and zlib.crc32(b[i:i + _HEAD.size - 4]) == crc
         return (off, n, m) if ok else None
 
@@ -282,12 +272,33 @@ class CodedFile(ReadFile):
 
     # ------------------------------------------------------------ 読む
     def _chunk(self, i: int) -> bytes:
-        where = f"{os.path.basename(self.path)} at {self._starts[i]}"
-        at, m = self._at[i], self._lens[i]
-        if not at:
-            raise CorruptedError(f"A file is damaged: {where}")
-        read = super().read
-        return self._io.cache.get((self._id, i), lambda: self._io.decode(read(at, m), self._sizes[i], where))
+        return self._io.cache.get((self._id, i), lambda: self._load(i))
+
+    def _load(self, i: int) -> bytes:
+        """区切りを読み、元に戻す。"""
+        where, why = f"{os.path.basename(self.path)} at {self._starts[i]}", None
+        if self._at[i]:
+            try:
+                b = self._io.decode(super().read(self._at[i], self._lens[i]))
+                if len(b) == self._sizes[i]:
+                    return b
+                why = ValueError(f"{len(b)} bytes were returned instead of {self._sizes[i]}.")
+            except Exception as e:
+                why = e
+            if self._intact(i):
+                raise DecodeError(f"decode could not read {where}, although it is not damaged. "
+                                  f"The key may be wrong: {why!r}") from why
+        raise CorruptedError(f"A file is damaged: {where}") from why
+
+    def _intact(self, i: int) -> bool:
+        """変換後のデータが、書いたときのままか。"""
+        n = self._lens[i] + 8
+        b = super().read(self._at[i] - 8, n) if self._at[i] else b""
+        return len(b) == n and zlib.crc32(b[8:]) == int.from_bytes(b[:4], "little")
+
+    def intact(self, pos: int) -> bool:
+        self._scan(pos + 1)
+        return pos < self._size and self._intact(bisect.bisect_right(self._starts, pos) - 1)
 
     def _read_parts(self, off: int, size: int, loose: bool) -> bytes:
         start, stop, b = self._last

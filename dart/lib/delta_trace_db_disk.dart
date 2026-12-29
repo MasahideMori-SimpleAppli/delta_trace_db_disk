@@ -6,6 +6,7 @@
 /// 同じクエリを実行し、全ての変更を保存して、履歴を残します。
 library;
 
+export 'src/coded.dart' show BytesConverter;
 export 'src/core.dart' show HistoryEntry;
 export 'src/database.dart';
 export 'src/database_sync.dart' hide engineOf;

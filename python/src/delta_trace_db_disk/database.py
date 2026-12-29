@@ -119,11 +119,11 @@ class DeltaTraceDiskDatabase:
         encode : Optional[Callable[[bytes], bytes]]
             Converts the data before it is written, for example to encrypt it. It must be specified together
             with decode when the database is created, and always after that. All files, backups and restored
-            databases are converted, but export_file is not. It is called from multiple threads, so it must be
+            databases are converted, but export_file is not. Replacing files with older ones is not detected,
+            even if the functions detect changes of the data. It is called from multiple threads, so it must be
             thread-safe. With it, compaction is done in a thread instead of a process.
         decode : Optional[Callable[[bytes], bytes]]
-            Converts the result of encode back. It must raise an exception or return other data if the data
-            or the key is wrong.
+            Converts the result of encode back. It must raise an exception if the data or the key is wrong.
 
         Raises
         ------

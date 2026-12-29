@@ -13,7 +13,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from delta_trace_db.db.util_non_finite import UtilNonFinite
 
-from delta_trace_db_disk.errors import CorruptedError, UnsupportedFormatError
+from delta_trace_db_disk.errors import CorruptedError, DecodeError, UnsupportedFormatError
 
 FORMAT_VERSION = 4  # 扱える形式の版
 # 作成したときの版。NaN か無限大を初めて保存するときに 2、消した要素を元の位置に初めて戻すときに 3、
@@ -153,6 +153,12 @@ class LogReader:
             return None
         m = _U32.unpack_from(body)[0]
         return pos + FRAME.size + n, kind, body[4:4 + m], pos + FRAME.size + 4 + m
+
+    def check_decoded(self, pos: int) -> None:
+        """読めなくなっている pos の内容が、書きかけではなく、decode の誤りによるものなら例外にする。"""
+        if self._f.intact(pos) and self._f.peek(pos, 4) not in (COMMIT, PART):
+            raise DecodeError(f"decode returned wrong data for {self._f.path} at {pos}, although the file is not damaged. "
+                              "Nothing was changed.")
 
     def was_durable(self, pos: int) -> bool:
         """

@@ -101,14 +101,14 @@ class LogReader {
   LogReader(this.f, this.size);
 
   bool headerOk() {
-    final b = f.read(0, logHeader.length);
+    final b = f.peek(0, logHeader.length);
     return b.length == logHeader.length && indexOf(b, logHeader) == 0;
   }
 
   /// 正しく読めなければ null
   Frame? frameAt(int pos) {
     if (pos + frameSize > size) return null;
-    final h = f.read(pos, frameSize);
+    final h = f.peek(pos, frameSize);
     if (h.length < frameSize) return null;
     final int kind = u32(h, 0), n = u64(h, 8);
     if (kind != commitMark && kind != partMark ||
@@ -116,7 +116,7 @@ class LogReader {
         n > size - pos - frameSize) {
       return null;
     }
-    final body = f.read(pos + frameSize, n);
+    final body = f.peek(pos + frameSize, n);
     if (body.length != n || crc32(body) != u32(h, 4)) return null;
     final int m = u32(body, 0);
     return Frame(
@@ -134,6 +134,19 @@ class LogReader {
     return fr;
   }
 
+  /// 読めなくなっている [pos] の内容が、書きかけではなく、decode の誤りによるものなら例外にする。
+  void checkDecoded(int pos) {
+    if (!f.intact(pos)) return;
+    final h = f.peek(pos, 4);
+    if (h.length == 4 && (u32(h, 0) == commitMark || u32(h, 0) == partMark)) {
+      return;
+    }
+    throw DecodeException(
+      "decode returned wrong data for ${f.path} at $pos, although the file is "
+      "not damaged. Nothing was changed.",
+    );
+  }
+
   /// 読めなくなっている [pos] の内容が、一度はディスクに書き切られていたか。
   /// どのフレームも、書いた時点で書き切りが済んでいた位置 d を持つ。[pos] より先まで
   /// 書き切られていたと言うフレームが後ろにあれば、書きかけではなく破損。
@@ -141,7 +154,7 @@ class LogReader {
     const int step = 1 << 20;
     int at = pos;
     while (at < size) {
-      final b = f.read(at, step + 3);
+      final b = f.peek(at, step + 3);
       int after = at + step;
       for (int i = 0; i + 4 <= b.length && i < step; i++) {
         if (b[i] != 0x44 || b[i + 1] != 0x54 || at + i <= pos) continue;

@@ -107,7 +107,7 @@ def test_logs_without_the_manifest_are_never_overwritten(tmp_path, made, opened)
 def test_damage_is_detected(path, tmp_path, end):
     for name in names(path, end):
         size = os.path.getsize(os.path.join(path, name))
-        for at in {0, 9, 20, 30, size // 3, size // 2, size - 1}:
+        for at in {0, 9, 20, 30, 34, size // 3, size // 2, size - 1}:
             p = str(tmp_path / "copy")
             shutil.copytree(path, p)
             with open(os.path.join(p, name), "r+b") as f:
@@ -118,13 +118,30 @@ def test_damage_is_detected(path, tmp_path, end):
             try:
                 with DeltaTraceDiskDatabase(p, compaction="manual", **K) as db:
                     if not db.verify():
-                        # 最後のログの最後の確定だけは、書きかけと区別できない。古いログの目印は、壊れても中身は読める
-                        dropped = db.stats()["dropped_bytes"] > 0
-                        assert end == ".dtl" and data(db) == list(range(3002 if dropped else 3003)), at
-                        assert dropped or at < 68, at
-            except (CorruptedError, DecodeError):
+                        # 最後のログの最後の確定だけは、書きかけと区別できない
+                        assert end == ".dtl" and db.stats()["dropped_bytes"] > 0 and data(db) == list(range(3002)), at
+            except CorruptedError:
                 pass
             shutil.rmtree(p)
+
+
+@pytest.mark.parametrize("wrong", [False, True])
+def test_a_failing_decode_never_drops_commits(path, wrong):
+    def decode(b):
+        b = K["decode"](b)
+        if b[:4] not in (b"DTCM", b"DTPT"):  # ログのフレームだけを読めなくする
+            return b
+        if not wrong:
+            raise RuntimeError("no key")
+        return bytes(len(b))
+
+    log = os.path.join(path, names(path, ".dtl")[-1])
+    size = os.path.getsize(log)
+    with pytest.raises(DecodeError):
+        DeltaTraceDiskDatabase(path, encode=K["encode"], decode=decode)
+    assert os.path.getsize(log) == size
+    with DeltaTraceDiskDatabase(path, **K) as db:
+        assert data(db) == list(range(3003))
 
 
 def test_a_torn_log_is_repaired(path):

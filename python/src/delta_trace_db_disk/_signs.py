@@ -13,7 +13,7 @@ from typing import Dict, Optional, Set, Tuple
 
 from delta_trace_db_disk._coded import PLAIN, Plain
 from delta_trace_db_disk._files import open_to_write
-from delta_trace_db_disk.errors import CorruptedError, WriteFailedError
+from delta_trace_db_disk.errors import DiskDatabaseError
 
 MAGIC = b"DTDBTXT2"
 _REC = struct.Struct("<QII")  # 塊の位置, 大きさ, CRC
@@ -44,7 +44,7 @@ class Signs:
             d = self._files[path] = {}
             try:
                 b = self._io.read_file(sign_name(path))
-            except (OSError, CorruptedError):
+            except (OSError, DiskDatabaseError):
                 b = b""
             pos = len(MAGIC) if b[:len(MAGIC)] == MAGIC else 0
             while pos and pos + _REC.size <= len(b):
@@ -100,7 +100,7 @@ class Signs:
                     finally:
                         os.close(fd)
                     self._ends[path] = end + len(data)
-                except (OSError, CorruptedError, WriteFailedError):
+                except (OSError, DiskDatabaseError):
                     pass
 
     def forget(self, path: str) -> None:

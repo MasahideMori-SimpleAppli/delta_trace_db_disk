@@ -128,7 +128,20 @@ class ReadFile {
     return all.takeBytes();
   }
 
+  /// [read] と同じ。ただし、変換したファイルの壊れている所は、エラーにせず 0 にする。
+  Uint8List peek(int off, int size) => read(off, size);
+
+  /// 大きさ。末尾の書きかけの部分も含む。
   int get length => _f.lengthSync();
+
+  /// 大きさ。変換したファイルでは、末尾の読めない部分を除く。
+  int get used => length;
+
+  /// [pos] を含む区切りが、変換したファイルの中で壊れずに残っているか。変換しないファイルでは分からない。
+  bool intact(int pos) => false;
+
+  /// 先頭から [size] バイトまでの分が、ファイルの中で占める大きさ。
+  int physical(int size) => size;
 
   void close() {
     if (_closed) return;
@@ -139,7 +152,7 @@ class ReadFile {
 
 /// 追記ログ。読むことと書くことの両方に、1つのハンドルを使う。
 class LogFile extends ReadFile {
-  LogFile(String path) : super._(path, FileMode.append);
+  LogFile(super.path, [super.mode = FileMode.append]) : super._();
 
   void write(Uint8List data, int pos) {
     _f.setPositionSync(pos);

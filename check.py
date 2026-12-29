@@ -67,11 +67,11 @@ def main(parts):
                                ("driver", "test/cross/driver.dart"), ("bench", "benchmark/benchmark.dart")):
                 run(f"dart compile {name}", [dart, "compile", "exe", path, "-o", exe(name)], DART)
         if "long" in parts:
+            encoded = {"DTDB_TEST_ENCODE": "65536"}  # 変換したファイルでも行う
             seed = str(int(time.time()))
             script = lambda name, *a: [sys.executable, os.path.join("tests", name), seed, *a]
             cross = lambda name, *a: [sys.executable, os.path.join("test", "cross", name), *a]
             if py:
-                encoded = {"DTDB_TEST_ENCODE": "65536"}
                 together([(f"python {x.split('_')[0]} encoded", script(x + ".py", "50"), PYTHON, encoded)
                           for x in ("kill_processes", "power_loss", "random_queries", "random_extra")])
                 together([("python kill", script("kill_processes.py", "50"), PYTHON),
@@ -80,9 +80,12 @@ def main(parts):
                           ("python random extra", script("random_extra.py", "50"), PYTHON)])
             if dart:
                 together([("dart kill", [exe("kill"), seed, "50"], DART), ("dart random", [exe("random"), seed, "50"], DART)])
+                together([(f"dart {k} encoded", [exe(k), seed, "50", "encoded"], DART) for k in ("kill", "random")])
             if py and dart:
                 run("cross lock", cross("lock.py", exe("driver")), DART)
                 together([(f"cross {k}", cross("cross.py", k, "alternate", exe("driver"), seed, "40"), DART)
+                          for k in ("queries", "extra")])
+                together([(f"cross {k} encoded", cross("cross.py", k, "alternate", exe("driver"), seed, "40"), DART, encoded)
                           for k in ("queries", "extra")])
         if "bench" in parts:
             for kind in ("memory", "disk"):

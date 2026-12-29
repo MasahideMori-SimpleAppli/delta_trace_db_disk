@@ -8,6 +8,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'coded.dart';
 import 'crc32.dart';
 import 'errors.dart';
 import 'files.dart';
@@ -26,7 +27,9 @@ class CompactArgs {
   final String token;
   final bool full;
 
-  CompactArgs(this.path, this.lastLog, this.token, this.full);
+  final Io io;
+
+  CompactArgs(this.path, this.lastLog, this.token, this.full, this.io);
 }
 
 /// 整理の結果。
@@ -44,10 +47,12 @@ class _Writer {
   final String path;
   final RandomAccessFile _f;
   final BytesBuilder _buf = BytesBuilder(copy: false);
+  final Packer? _packer;
   int pos = 0;
 
-  _Writer(this.id, this.path)
-    : _f = retry(() => File(path).openSync(mode: FileMode.write));
+  _Writer(this.id, this.path, Io io)
+    : _packer = io.packer(),
+      _f = retry(() => File(path).openSync(mode: FileMode.write));
 
   /// [ファイル, 位置, 大きさ, CRC]
   List<dynamic> add(Uint8List b) {
@@ -57,12 +62,14 @@ class _Writer {
     return [id, pos - b.length, b.length, crc32(b)];
   }
 
-  void flush() {
-    if (_buf.isNotEmpty) _f.writeFromSync(_buf.takeBytes());
+  /// たまったものを書く。[last] でなければ、区切りに満たない分は残ることがある。
+  void flush({bool last = false}) {
+    final b = _buf.takeBytes();
+    _f.writeFromSync(_packer == null ? b : _packer.add(b, last: last));
   }
 
   void sync() {
-    flush();
+    flush(last: true);
     flushFile(_f);
   }
 
@@ -116,24 +123,24 @@ class Compactor {
 
   Iterable<void> run() sync* {
     final Stopwatch time = Stopwatch()..start();
-    final Map<String, dynamic> m = decodeManifest(readFile(_p("MANIFEST")));
+    final Map<String, dynamic> m = decodeManifest(args.io.read(_p("MANIFEST")));
     final Map<int, String> names = {
       for (final e in (m["files"] as Map<String, dynamic>).entries)
         int.parse(e.key): e.value,
     };
     final int id = m["next_file"];
-    names.forEach((i, n) => _open[i] = ReadFile(_p(n)));
+    names.forEach((i, n) => _open[i] = args.io.open(_p(n)));
     names[id] = "data-${id.toString().padLeft(8, "0")}-${args.token}.dtc";
-    _out = _Writer(id, _p(names[id]!));
+    _out = _Writer(id, _p(names[id]!), args.io);
     final state = DbState()..load(m, _files);
     for (int n = m["log"]; n <= args.lastLog; n++) {
-      final f = ReadFile(_p(logName(n)));
+      final f = args.io.open(_p(logName(n)));
       _others.add(f);
       final int size = f.length;
       final index = LogIndex();
       final (_, complete) = state.replayLog(f, size, each: index.add);
       if (!complete) throw CorruptedException("${logName(n)} is damaged.");
-      makeIndex(args.path, n, index, size);
+      makeIndex(args.path, n, index, size, args.io);
       yield null;
     }
     yield* _indexOldLogs(m["log"]);
@@ -184,7 +191,7 @@ class Compactor {
     now["files"] = <String, dynamic>{for (final i in used) "$i": names[i]};
     if (!used.contains(id)) remove(_out.path);
     final String name = "MANIFEST.${args.token}.tmp";
-    writeFile(_p(name), encodeManifest(now));
+    args.io.write(_p(name), encodeManifest(now));
     syncDir(args.path);
     point("compact_manifest");
     result = CompactResult(name, _out.pos, time.elapsedMicroseconds / 1e6);
@@ -229,13 +236,13 @@ class Compactor {
     ]..sort((a, b) => b.compareTo(a));
     for (final n in logs) {
       if (n >= first || names.contains(indexName(n))) continue;
-      final f = ReadFile(_p(logName(n)));
+      final f = args.io.open(_p(logName(n)));
       _others.add(f);
       try {
         final int size = f.length;
         left -= size;
         if (left < 0 && left + size < _oldLogs) return;
-        makeIndex(args.path, n, LogIndex()..extend(f, size), size);
+        makeIndex(args.path, n, LogIndex()..extend(f, size), size, args.io);
       } finally {
         f.close();
       }
@@ -410,7 +417,7 @@ class Compactor {
     List<IndexEntry> buf = [];
     Iterable<void> flush() sync* {
       buf.sort(IndexEntry.compare);
-      final t = _tmp ??= _Writer(-1, "${_out.path}.tmp");
+      final t = _tmp ??= _Writer(-1, "${_out.path}.tmp", args.io);
       final Map<String, dynamic> run = {};
       yield* _writeRun(t, buf, run);
       runs.add(run);
@@ -436,10 +443,10 @@ class Compactor {
     }
     if (buf.isNotEmpty) yield* flush();
     final _Writer t = _tmp!
-      ..flush()
+      ..flush(last: true)
       ..close();
     _tmp = null;
-    final f = ReadFile(t.path);
+    final f = args.io.open(t.path);
     _others.add(f);
     try {
       final Map<String, dynamic> run = {};

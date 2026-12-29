@@ -11,6 +11,7 @@ import 'dart:isolate';
 
 import 'package:logging/logging.dart';
 
+import 'coded.dart';
 import 'compact.dart';
 import 'core.dart';
 import 'engine.dart';
@@ -24,6 +25,7 @@ class Options {
   final int compactBytes, cacheBlocks;
   final Duration lockTimeout;
   final Level logLevel;
+  final Io io;
 
   Options({
     required this.path,
@@ -34,6 +36,7 @@ class Options {
     required this.cacheBlocks,
     required this.lockTimeout,
     required this.logLevel,
+    required this.io,
   });
 }
 
@@ -229,6 +232,7 @@ void _main((Options, SendPort) args) {
       compactBytes: options.compactBytes,
       cacheBlocks: options.cacheBlocks,
       lockTimeout: options.lockTimeout,
+      io: options.io,
     );
   } catch (error, stack) {
     caller.send(_portable(error, stack));

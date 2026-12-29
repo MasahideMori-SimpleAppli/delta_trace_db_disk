@@ -16,6 +16,7 @@ import 'package:delta_trace_db_disk/src/sizes.dart' as sizes;
 import 'package:logging/logging.dart';
 
 import 'crash_model.dart';
+import 'encoding.dart';
 import 'random_queries.dart' show Count, Pick, add, content, difference;
 
 const List<String> points = [
@@ -107,8 +108,9 @@ Future<void> run(
   double seconds,
   Count count,
   String executable,
-  List<String> arguments,
-) async {
+  List<String> arguments, {
+  bool encoded = false,
+}) async {
   final r = Random(seed);
   Logger.root.level = Level.OFF;
   final end = Stopwatch()..start();
@@ -130,6 +132,7 @@ Future<void> run(
         path,
         "${r.nextInt(1 << 30)}",
         where,
+        if (encoded) "encoded",
       ]);
       final err = StringBuffer();
       p.stdout.listen((_) {});
@@ -203,6 +206,7 @@ Future<void> run(
 }
 
 Future<void> main(List<String> args) async {
+  useEncoding(args);
   if (args[0] == "child") {
     return child(args[1], int.parse(args[2]), args[3]);
   }
@@ -214,6 +218,7 @@ Future<void> main(List<String> args) async {
     count,
     Platform.resolvedExecutable,
     [if (jit) Platform.script.toFilePath()],
+    encoded: args.contains("encoded"),
   );
   // ignore: avoid_print
   print(count);

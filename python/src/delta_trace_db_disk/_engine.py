@@ -27,7 +27,7 @@ from delta_trace_db_disk._format import IndexRun
 from delta_trace_db_disk._logindex import LogIndex, index_name
 from delta_trace_db_disk._signs import Signs
 from delta_trace_db_disk._state import Base, Cache, Col, Files, Layer, Located, State, Tx
-from delta_trace_db_disk.errors import CorruptedError, DiskDatabaseError, WriteFailedError
+from delta_trace_db_disk.errors import CorruptedError, DecodeError, DiskDatabaseError, WriteFailedError
 
 logger = logging.getLogger("delta_trace_db_disk")
 PART_BYTES = 32 << 20
@@ -136,14 +136,15 @@ class Engine:
             n += 1
         self._rows = sum(len(x.rows) for c in self.state.cols.values() for x in c.layers)  # 整理していない要素の数
         self._log = n
+        if good < size:
+            # 書きかけの末尾は捨てる。一度は書き切られていた部分なら、書きかけではなく破損
+            fmt.LogReader(f, size).check_decoded(good)
+            if fmt.LogReader(f, size).was_durable(good):
+                raise CorruptedError(f"{log_name(n)} is damaged at {good}.")
         self._fd = open_to_write(path)
         self._size = good
         self._read = f
         if good < size:
-            # 書きかけの末尾は捨てる。一度は書き切られていた部分なら、書きかけではなく破損
-            if fmt.LogReader(f, size).was_durable(good):
-                os.close(self._fd)
-                raise CorruptedError(f"{log_name(n)} is damaged at {good}.")
             self.dropped_bytes = size - good
             logger.warning("Dropped %d bytes of an unfinished commit at the end of %s.", size - good, path)
             self._io.truncate(self._fd, f, good)
@@ -767,15 +768,19 @@ class Engine:
                     try:
                         f = self.state_files().get(self._p(name)) or self._io.open(self._p(name))
                         b = f.read(ref[1], ref[2])
-                    except (CorruptedError, OSError) as e:
+                    except (CorruptedError, DecodeError, OSError) as e:
                         bad.append(f"{name}: {e}")
                         continue
                     if len(b) != ref[2] or fmt.zlib.crc32(b) != ref[3]:
                         bad.append(f"{name}: damaged at {ref[1]}")
             try:
+                first = next(iter(sps.values()))["log"]
+                for n, (f, length) in enumerate(self._log_files(first, last, size), first):
+                    if not fmt.LogReader(f, length).header_ok():
+                        bad.append(f"{log_name(n)} is damaged at 0.")
                 for _ in self.commits():
                     pass
-            except (CorruptedError, OSError) as e:
+            except (CorruptedError, DecodeError, OSError) as e:
                 bad.append(str(e))
         return bad
 

@@ -8,7 +8,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'coded.dart';
 import 'crc32.dart';
+import 'errors.dart';
 import 'files.dart';
 import 'format.dart';
 
@@ -32,17 +34,22 @@ String signName(String dataName) =>
     "${dataName.substring(0, dataName.length - 4)}.dtt";
 
 class Signs {
+  final Io io;
   final Map<String, Map<int, Uint8List>> _files = {}; // データファイルのパス -> {塊の位置: 印}
   final Map<String, List<int>> _new = {};
   final Map<String, int> _ends = {};
   int size = 0;
 
+  Signs([this.io = const Io()]);
+
   Map<int, Uint8List> _load(String path) => _files[path] ??= () {
     final Map<int, Uint8List> d = {};
     Uint8List b;
     try {
-      b = File(signName(path)).readAsBytesSync();
+      b = io.read(signName(path));
     } on FileSystemException {
+      b = Uint8List(0);
+    } on DiskDatabaseException {
       b = Uint8List(0);
     }
     int pos = b.length >= 8 && indexOf(b, _magic) == 0 ? 8 : 0;
@@ -58,6 +65,14 @@ class Signs {
       d[off] = mark;
       size += n;
       pos += _head + n;
+    }
+    if (io is CodedIo && pos < b.length) {
+      // 途中からは書き足せないので、作り直す
+      for (final m in d.values) {
+        size -= m.length;
+      }
+      d.clear();
+      pos = 0;
     }
     _ends[path] = pos;
     return d;
@@ -85,16 +100,18 @@ class Signs {
         for (final off in offs..sort()) _record(off, _files[path]![off]!),
       ]);
       try {
-        final f = File(signName(path)).openSync(mode: FileMode.append);
+        final f = io.openLog(signName(path));
         try {
-          f.truncateSync(end);
-          f.setPositionSync(end);
-          f.writeFromSync(data);
+          f
+            ..truncate(end)
+            ..write(data, end);
         } finally {
-          f.closeSync();
+          f.close();
         }
         _ends[path] = end + data.length;
       } on FileSystemException {
+        // 次に開いたときに、また作る
+      } on DiskDatabaseException {
         // 次に開いたときに、また作る
       }
     });

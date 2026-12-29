@@ -15,6 +15,7 @@ import 'package:delta_trace_db_disk/delta_trace_db_disk.dart';
 import 'package:delta_trace_db_disk/src/sizes.dart' as sizes;
 import 'package:logging/logging.dart';
 
+import 'encoding.dart';
 import 'split_compaction.dart';
 
 typedef Item = Map<String, dynamic>;
@@ -852,6 +853,7 @@ void run(int seed, double seconds, int stride, Count count) {
 }
 
 void main(List<String> args) {
+  useEncoding(args);
   final Count count = {};
   run(int.parse(args[0]), double.parse(args[1]), 1000, count);
   // ignore: avoid_print

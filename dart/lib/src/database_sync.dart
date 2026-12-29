@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:delta_trace_db/delta_trace_db.dart';
 
+import 'coded.dart';
 import 'core.dart';
 import 'engine.dart';
 import 'errors.dart';
@@ -41,9 +42,17 @@ class DeltaTraceDiskDatabaseSync {
   /// * [cacheBlocks] : The number of blocks (up to 1000 items each) whose
   /// headers are kept in memory.
   /// * [lockTimeout] : How long to wait if the database is already open.
+  /// * [encode] : Converts the data before it is written, for example to encrypt
+  /// it. It must be specified together with [decode] when the database is
+  /// created, and always after that. All files, backups and restored databases
+  /// are converted, but exportFile is not. Replacing files with older ones is
+  /// not detected, even if the functions detect changes of the data.
+  /// * [decode] : Converts the result of [encode] back. It must throw if the
+  /// data or the key is wrong.
   ///
-  /// Throws on [DatabaseLockedException] if the database is already open, and
-  /// on [CorruptedException] if a file is damaged.
+  /// Throws on [DatabaseLockedException] if the database is already open, on
+  /// [DecodeException] if it cannot be read with the specified functions, and on
+  /// [CorruptedException] if a file is damaged.
   DeltaTraceDiskDatabaseSync(
     String path, {
     bool create = true,
@@ -52,6 +61,8 @@ class DeltaTraceDiskDatabaseSync {
     bool autoCompact = true,
     int cacheBlocks = 50000,
     Duration lockTimeout = Duration.zero,
+    BytesConverter? encode,
+    BytesConverter? decode,
   }) : _autoCompact = autoCompact,
        _core = Core(
          Engine(
@@ -61,6 +72,7 @@ class DeltaTraceDiskDatabaseSync {
            compactBytes: compactBytes,
            cacheBlocks: cacheBlocks,
            lockTimeout: lockTimeout,
+           io: ioOf(encode, decode),
          ),
        );
 

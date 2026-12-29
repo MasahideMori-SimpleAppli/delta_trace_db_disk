@@ -210,6 +210,10 @@ class ReadFile:
         """大きさ。変換したファイルでは、末尾の読めない部分を除く。"""
         return self.length()
 
+    def intact(self, pos: int) -> bool:
+        """pos を含む区切りが、変換したファイルの中で壊れずに残っているか。変換しないファイルでは分からない。"""
+        return False
+
     def physical(self, size: int) -> int:
         """先頭から size バイトまでの分が、ファイルの中で占める大きさ。"""
         return size

@@ -11,10 +11,12 @@ import 'package:delta_trace_db_disk/delta_trace_db_disk.dart';
 import 'package:delta_trace_db_disk/src/sizes.dart' as sizes;
 import 'package:logging/logging.dart';
 
+import '../encoding.dart';
 import '../random_queries.dart' show smallSizes;
 import '../split_compaction.dart';
 
-void main() {
+void main(List<String> args) {
+  useEncoding(args);
   Logger.root.level = Level.OFF;
   final Map<int, DeltaTraceDiskDatabaseSync> open = {};
   final Map<int, List<String>> calls = {};

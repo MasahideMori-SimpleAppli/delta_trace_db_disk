@@ -9,6 +9,7 @@ import 'dart:math' as math;
 
 import 'package:logging/logging.dart';
 
+import 'coded.dart';
 import 'compact.dart';
 import 'errors.dart';
 import 'files.dart';
@@ -56,7 +57,9 @@ class Position {
   final int size;
   final int commit;
 
-  Position(this.path, this.manifest, this.log, this.size, this.commit);
+  final Io io;
+
+  Position(this.path, this.manifest, this.log, this.size, this.commit, this.io);
 }
 
 /// 整理の対象になる層の印。
@@ -83,7 +86,8 @@ class Engine {
   final int compactBytes;
   final Cache<(String, int), Block> _blocks;
   final Cache<(String, int), (List<Object?>, List<int>)> _indexes;
-  final Signs _signs = Signs();
+  final Io io;
+  final Signs _signs;
   final DirectoryLock _dirLock;
   final DbState state = DbState();
   late Map<String, dynamic> manifest;
@@ -113,7 +117,9 @@ class Engine {
     this.compactBytes,
     int cacheBlocks,
     this._dirLock,
-  ) : _blocks = Cache(cacheBlocks),
+    this.io,
+  ) : _signs = Signs(io),
+      _blocks = Cache(cacheBlocks),
       _indexes = Cache(math.max(cacheBlocks ~/ 50, 64));
 
   factory Engine(
@@ -123,6 +129,7 @@ class Engine {
     required int compactBytes,
     required int cacheBlocks,
     required Duration lockTimeout,
+    required Io io,
   }) {
     final Directory dir = Directory(path).absolute;
     if (create) {
@@ -136,6 +143,7 @@ class Engine {
       compactBytes,
       cacheBlocks,
       DirectoryLock(dir.path, lockTimeout),
+      io,
     );
     try {
       e._open(create);
@@ -153,22 +161,23 @@ class Engine {
   void _open(bool create) {
     final List<String> names = namesIn(path);
     if (!names.contains("MANIFEST")) _create(names, create);
-    manifest = decodeManifest(readFile(_p("MANIFEST")));
+    io.check(_p("MANIFEST"));
+    manifest = decodeManifest(io.read(_p("MANIFEST")));
     state.load(manifest, _filesOf(manifest));
     _setRowLimit();
     for (int n = manifest["log"]; ; n++) {
       final String p = _p(logName(n));
       if (!exists(p)) throw CorruptedException("${logName(n)} is missing.");
       final bool last = !exists(_p(logName(n + 1)));
-      LogFile f = _logs[n] = LogFile(p);
+      LogFile f = _logs[n] = io.openLog(p);
       int size = f.length;
       if (!LogReader(f, size).headerOk()) {
-        if (!last || size > logHeader.length) {
+        if (!last || f.used > logHeader.length) {
           throw CorruptedException("${logName(n)} is damaged.");
         }
         f.close();
-        writeFile(p, logHeader);
-        f = _logs[n] = LogFile(p);
+        io.write(p, logHeader);
+        f = _logs[n] = io.openLog(p);
         size = logHeader.length;
       }
       final (good, complete) = state.replayLog(f, size);
@@ -181,6 +190,7 @@ class Engine {
       _size = good;
       if (good < size) {
         // 書きかけの末尾は捨てる。一度は書き切られていた部分なら、書きかけではなく破損
+        LogReader(f, size).checkDecoded(good);
         if (LogReader(f, size).wasDurable(good)) {
           throw CorruptedException("${logName(n)} is damaged at $good.");
         }
@@ -208,7 +218,7 @@ class Engine {
     if (names.any(
       (n) =>
           n.startsWith("data-") ||
-          n.startsWith("log-") && sizeOf(_p(n)) > logHeader.length,
+          n.startsWith("log-") && io.used(_p(n)) > logHeader.length,
     )) {
       throw CorruptedException("MANIFEST is missing.");
     }
@@ -230,9 +240,9 @@ class Engine {
       "files": <String, dynamic>{},
       "cols": <dynamic>[],
     });
-    writeFile(_p(logName(1)), logHeader);
-    writeFile(_p(savepointName(0)), m);
-    writeFile(_p("MANIFEST.0.tmp"), m);
+    io.write(_p(logName(1)), logHeader);
+    io.write(_p(savepointName(0)), m);
+    io.write(_p("MANIFEST.0.tmp"), m);
     syncDir(path);
     replaceFile(_p("MANIFEST.0.tmp"), _p("MANIFEST"));
   }
@@ -249,7 +259,7 @@ class Engine {
 
   ReadFile _openData(String name) {
     try {
-      return ReadFile(_p(name));
+      return io.open(_p(name));
     } on PathNotFoundException {
       throw CorruptedException("$name is missing.");
     }
@@ -332,6 +342,9 @@ class Engine {
     try {
       point("log_write");
       _logs[_log]!.write(frame, pos);
+    } on WriteFailedException {
+      _abort(start);
+      rethrow;
     } on FileSystemException catch (e) {
       _size = pos + 1;
       _abort(start);
@@ -457,10 +470,10 @@ class Engine {
         _logs[_log]!.sync();
         _durable = _size;
       }
-      writeFile(_p(logName(n)), logHeader);
+      io.write(_p(logName(n)), logHeader);
       syncDir(path);
       point("new_log");
-      _logs[n] = LogFile(_p(logName(n)));
+      _logs[n] = io.openLog(_p(logName(n)));
       _frozenBytes += _size;
       _log = n;
       _size = _durable = logHeader.length;
@@ -480,7 +493,7 @@ class Engine {
     compacting = true;
     point("frozen");
     return Compaction._(
-      CompactArgs(path, _log - 1, newToken(6), full),
+      CompactArgs(path, _log - 1, newToken(6), full, io),
       marks,
       _rows,
     );
@@ -506,7 +519,7 @@ class Engine {
     final Map<String, dynamic> m;
     final Map<int, Base> bases;
     try {
-      m = decodeManifest(readFile(tmp));
+      m = decodeManifest(io.read(tmp));
       final Files files = _filesOf(m);
       bases = {for (final d in m["cols"]) d["id"]: DbState.baseOf(d, files)};
     } catch (e) {
@@ -578,7 +591,7 @@ class Engine {
 
   bool _isCurrentManifest() {
     try {
-      final m = decodeManifest(readFile(_p("MANIFEST")));
+      final m = decodeManifest(io.read(_p("MANIFEST")));
       return m["log"] == manifest["log"] && m["commit"] == manifest["commit"];
     } catch (_) {
       return false;
@@ -586,7 +599,7 @@ class Engine {
   }
 
   // ------------------------------------------------------------ 使わないファイルの削除
-  Map<int, Map<String, dynamic>> savepoints() => savepointsOf(path);
+  Map<int, Map<String, dynamic>> savepoints() => savepointsOf(path, io);
 
   /// 他の isolate が読んでいる間、ファイルを消さないようにする。
   void pin() => _pins++;
@@ -629,7 +642,7 @@ class Engine {
   int pinSavepoint() {
     final int commit = manifest["commit"];
     final String name = savepointName(commit);
-    writeFile(_p("$name.tmp"), encodeManifest(manifest));
+    io.write(_p("$name.tmp"), encodeManifest(manifest));
     replaceFile(_p("$name.tmp"), _p(name));
     return commit;
   }
@@ -670,7 +683,7 @@ class Engine {
   // ------------------------------------------------------------ 履歴
   Position get position {
     checkOpen();
-    return Position(path, manifest, _log, _size, state.commitId);
+    return Position(path, manifest, _log, _size, state.commitId, io);
   }
 
   /// もう開いているファイル。無ければ null
@@ -683,7 +696,7 @@ class Engine {
       return _logCache.get(
         n,
         () =>
-            LogIndex.load(_p(indexName(n)), size) ??
+            LogIndex.load(_p(indexName(n)), size, io) ??
             (LogIndex()..extend(f, size)),
       );
     }
@@ -732,11 +745,11 @@ class Engine {
   }
 }
 
-Map<int, Map<String, dynamic>> savepointsOf(String path) {
+Map<int, Map<String, dynamic>> savepointsOf(String path, Io io) {
   final Map<int, Map<String, dynamic>> out = {};
   for (final n in namesIn(path)) {
     if (!n.startsWith("savepoint-") || !n.endsWith(".dts")) continue;
-    final m = decodeManifest(readFile(join(path, n)));
+    final m = decodeManifest(io.read(join(path, n)));
     out[m["commit"]] = m;
   }
   return {for (final c in out.keys.toList()..sort()) c: out[c]!};

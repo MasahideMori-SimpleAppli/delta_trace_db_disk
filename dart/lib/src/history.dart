@@ -271,7 +271,7 @@ class Past {
       }
       final Map<String, ReadFile> files = {};
       ReadFile open(String name, ReadFile? now) =>
-          files[name] ??= now ?? _own(ReadFile(join(engine.path, name)));
+          files[name] ??= now ?? _own(engine.io.open(join(engine.path, name)));
       for (final m in ms) {
         bases.add((
           m,

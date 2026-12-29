@@ -8,6 +8,8 @@ alternate: 同じデータベースを開き直すたびに、Python 版と Dart
            互いの書いたファイルを、続けて読み書きできることを確かめる。
 twin:      全ての操作を、Python 版と Dart 版の別々のデータベースで行い、結果が同じことを確かめる。
 
+環境変数 DTDB_TEST_ENCODE=65536 を設定すると、両方で同じ変換をして保存する（python/tests/encoding.py）。
+
 driver は dart compile exe dart/test/cross/driver.dart -o <出力> で作る。
 """
 import json
@@ -21,10 +23,12 @@ from datetime import datetime
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
 sys.path[:0] = [os.path.join(ROOT, "python", "src"), os.path.join(ROOT, "python", "tests")]
 
+import encoding
 import delta_trace_db_disk as disk
 from delta_trace_db import Cause, UtilQuery
 from delta_trace_db.db.util_non_finite import UtilNonFinite
 
+encoding.install()
 Python = disk.DeltaTraceDiskDatabase
 _dart = None
 _rand = random.Random(0)
@@ -250,7 +254,7 @@ class Twin:
 def main(kind, mode, driver, seed, seconds):
     global _dart, _rand
     _rand = random.Random(seed)
-    _dart = subprocess.Popen([driver], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    _dart = subprocess.Popen([driver, *(["encoded"] if encoding.ON else [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     cls = alternate if mode == "alternate" else Twin
     import random_queries
     random_queries.DeltaTraceDiskDatabase = cls

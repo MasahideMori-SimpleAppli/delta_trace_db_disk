@@ -38,6 +38,13 @@ def run(name, command, cwd, show=False, **env):
     print(f"--- {name}: {'OK' if p.returncode == 0 else 'FAILED'} ({seconds:.0f} s)\n{text}\n", flush=True)
 
 
+def find_dart():
+    dart = shutil.which("dart")
+    # Windows の which は、拡張子を大文字にして「dart.EXE」を返す。dart run は、小文字の .exe でないと
+    # 「dart.EXE.exe」を探してしまい、ビルドフックのあるパッケージ（webcrypto など）で失敗する
+    return dart[:-4] + ".exe" if dart and dart.endswith(".EXE") else dart
+
+
 def together(jobs):
     ts = [threading.Thread(target=run, args=j[:3], kwargs=j[3] if len(j) > 3 else {}) for j in jobs]
     [t.start() for t in ts], [t.join() for t in ts]
@@ -49,7 +56,7 @@ def main(parts):
         parts |= {"python", "dart"}
     if not parts & {"short", "long", "bench"}:
         parts |= {"short", "long"}
-    py, dart = "python" in parts, shutil.which("dart") if "dart" in parts else None
+    py, dart = "python" in parts, find_dart() if "dart" in parts else None
     if "dart" in parts and dart is None:
         sys.exit("The dart command was not found.")
     print(platform.platform(), platform.machine(), "Python", platform.python_version(), flush=True)

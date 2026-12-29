@@ -7,6 +7,8 @@ library;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:delta_trace_db/src/db/util_text.dart' show maxTextLength;
+
 const String _half = "ｦｧｨｩｪｫｬｭｮｯｰｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ";
 const String _full = "をぁぃぅぇぉゃゅょっーあいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわん";
 const String _voicedHalf = "ｳｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾊﾋﾌﾍﾎ";
@@ -358,6 +360,11 @@ void collectText(dynamic value, List<String> out) {
     }
   }
 }
+
+/// 探す文章が長すぎるときのエラーメッセージ。長さの上限は delta_trace_db と同じ。
+String? tooLong(String text) => text.runes.length > maxTextLength
+    ? "text must be $maxTextLength characters or less."
+    : null;
 
 /// 1回の検索。要素を順に [add] し、最後に [ranked] を呼ぶ。
 /// 点は 0 より大きく 1 以下で、全ての言葉がそのままあれば 1。多くの要素にある言葉は、点への影響が小さい。

@@ -80,7 +80,7 @@ class HistoryQuery(CloneableFile):
             history, including items that have been deleted. Use a field that does not change, such as
             an ID. target is required.
         text : Optional[str]
-            Words to look for in the Cause (what, why, from and context). All of the words are
+            Words to look for in the Cause (what, why, from and context), up to 1000 characters. All of the words are
             required. Upper and lower case, full and half width, and hiragana and katakana are not
             distinguished.
         who : Optional[str]

@@ -1,6 +1,6 @@
 # coding: utf-8
 """
-delta_trace_db 0.11 で加わった機能と、0.11.2 までに直された不具合のうち、ディスク保存版で確かめること。
+delta_trace_db 0.11 で加わった機能と、0.11.3 までに直された不具合のうち、ディスク保存版で確かめること。
 結果がインメモリ版と同じことは、compat/ の公開テストと random_queries.py で確かめている。
 """
 import json
@@ -31,6 +31,15 @@ def add(db, items, target="c", **k):
 
 
 # ---------------------------------------------------------------- ゆるい検索
+def test_the_length_of_the_text_is_limited(db):
+    add(db, [{"t": "漢字"}])
+    for c in ("漢", "ー", "😀"):
+        for q in (lambda t: B.search_text("c", t).build(), lambda t: HistoryQuery(text=t)):
+            assert db.execute_query_object(q(c * 1000)).is_success
+            r = db.execute_query_object(q(c * 1001))
+            assert not r.is_success and r.error_message == "text must be 1000 characters or less."
+
+
 @pytest.mark.parametrize("make", [
     lambda n: "あ" * n, lambda n: "漢" * n, lambda n: "漢" * n + "abc", lambda n: "a" * n, lambda n: "a|" * (n // 2),
     lambda n: "取り" * (n // 2) + "abc", lambda n: "あ" + "_" * n + "あ", lambda n: "ア" * n + "漢", lambda n: "a." * (n // 2)])

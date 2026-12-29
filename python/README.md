@@ -12,7 +12,7 @@ A disk-based database for servers that executes the same queries as
 - AIs can use it for their own work: search for the reasons of past changes, undo one change, update parts of an item,
   loose text search, an MCP server and a command.
 
-`delta-trace-db` 0.11.2 (below 0.12) and Python 3.12 or later are required. It works on Windows, macOS and Linux.
+`delta-trace-db` 0.11.3 (below 0.12) and Python 3.12 or later are required. It works on Windows, macOS and Linux.
 
 ```python
 from delta_trace_db import *
@@ -115,11 +115,13 @@ A database can be copied to another operating system and opened there. Close it 
 
 - The permissions of queries such as `update`, `patch` and `delete` also allow reading, by `returnData`.
 - Do not allow `FieldMatchesRegex` in queries from untrusted users. A slow pattern can block the whole server.
+  With `Permission([...], deny_regex=True)`, such queries (also `item_node` of `HistoryQuery`) are not permitted.
 
 ## Updating from older versions
 
 - Databases made by older versions can be opened as they are.
-- From 0.6.0, `delta-trace-db` 0.11.2 or later is required. `max_result_bytes` counts floats as the Dart version writes them,
+- From 0.7.1, `text` of `search_text` and `HistoryQuery` can have up to 1000 characters. The query fails if it is longer.
+- From 0.6.0, `delta-trace-db` 0.11.3 or later is required. `max_result_bytes` counts floats as the Dart version writes them,
   so the number of returned items can change if they have very large or very small floats, such as `1e16`.
 - From 0.5.0, `ExtraQuery`, `ExtraQueryResult` and the `FieldUpdate` of this package were removed, because `delta-trace-db` has them now: use
   `RawQueryBuilder.patch(...).build()` and so on, and `QueryResult`. **Review the permissions**: `patch`, `patchOne`, `upsert` and

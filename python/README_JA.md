@@ -13,7 +13,7 @@
 ## 必要なもの
 
 - Python 3.12 以上。Windows、macOS、Linux で使えます。
-- `delta-trace-db` 0.11.2 以上、0.12 未満
+- `delta-trace-db` 0.11.3 以上、0.12 未満
 
 ## 使い方
 
@@ -274,6 +274,7 @@ with DeltaTraceDiskDatabase(path) as db, LocalServer(db, level="read", permissio
 
 - `update`、`updateOne`、`patch`、`patchOne`、`upsert`、`delete`、`deleteOne`、`renameField`、`mask` の権限があれば、検索の権限が無くても `returnData` で中身を読めます。
 - 信頼できない利用者のクエリに `FieldMatchesRegex` を許すと、時間のかかる正規表現でサーバー全体が止まることがあります。
+  `Permission([...], deny_regex=True)` にすると、これを含むクエリ（`HistoryQuery` の `item_node` も）を断ります。
 - 正規表現の `\w`、`\d`、`$` などは、Dart版と結果が違うことがあります。`^[0-9]+$` のように、文字の範囲を書いてください。
 - `.` を含む項目名は、条件や `skip_duplicate_keys` で指定できません。CSV を取り込んだ後に `renameField` で変えてください。
 
@@ -281,9 +282,13 @@ with DeltaTraceDiskDatabase(path) as db, LocalServer(db, level="read", permissio
 
 前の版で作ったデータベースは、そのまま開けます。`restore_to` は、当時の中身をそのまま復元します。
 
+### 0.7.0 から
+
+`search_text` と `HistoryQuery` の `text` は、1000文字までになりました。超えると、クエリが失敗します。
+
 ### 0.6.0 から
 
-`delta-trace-db` 0.11.2 以上が要ります。ファイル形式は変わりません。
+`delta-trace-db` 0.11.3 以上が要ります。ファイル形式は変わりません。
 
 `max_result_bytes` の大きさは、小数を Dart版の書き方で数えます（`1e16` は `10000000000000000.0`、`1e-07` は `1e-7`）。
 とても大きい、またはとても小さい小数を含む要素では、返る件数が変わることがあります。

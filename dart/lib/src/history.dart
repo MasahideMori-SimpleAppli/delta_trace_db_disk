@@ -857,6 +857,10 @@ _Filter? _wordFilter(Target w) {
 }
 
 HistoryResult _search(Past past, HistoryQuery q, Set<String> names) {
+  final String? error = tooLong(q.text ?? "");
+  if (error != null) {
+    return HistoryResult(isSuccess: false, commits: [], errorMessage: error);
+  }
   final _ItemTracker? tracker = q.itemNode == null
       ? null
       : _ItemTracker(q, names, past);

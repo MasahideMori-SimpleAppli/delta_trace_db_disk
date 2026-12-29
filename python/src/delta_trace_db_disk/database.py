@@ -28,6 +28,12 @@ def _may(permissions: Dict[str, Permission], name: str, what: str) -> bool:
     return p is not None and (EnumQueryType[what] in p.allows or what == "search" and EnumQueryType.searchOne in p.allows)
 
 
+def _may_search(permissions: Dict[str, Permission], name: str, node: Optional[QueryNode]) -> bool:
+    """この条件で検索できるか。deny_regex も含めて、search か searchOne のクエリと同じように調べる。"""
+    return any(UtilQuery.check_permissions(Query(name, t, query_node=node), permissions)
+               for t in (EnumQueryType.search, EnumQueryType.searchOne))
+
+
 @dataclass(frozen=True)
 class HistoryEntry:
     """
@@ -745,10 +751,12 @@ class DeltaTraceDiskDatabase:
         The history contains values that have been deleted or masked. So, if
         collection_permissions is specified, it is refused unless allow_history is true,
         target is specified, and the search (or searchOne) permission on it is given.
+        If deny_regex of the permission is true, item_node must not contain FieldMatchesRegex.
 
         (ja) 誰が、いつ、何を、なぜ変えたかを、履歴から探します。
         履歴には、削除や mask をした値も残っています。そのため、collection_permissions を指定した場合は、
         allow_history が真で、target の指定と、その search（または searchOne）の権限がなければ断ります。
+        権限の deny_regex が真なら、item_node に FieldMatchesRegex を含むものも断ります。
 
         Parameters
         ----------
@@ -760,7 +768,7 @@ class DeltaTraceDiskDatabase:
             Whether the user may read the history. Ignored if collection_permissions is None.
         """
         if collection_permissions is not None and not (
-                allow_history and q.target is not None and _may(collection_permissions, q.target, "search")):
+                allow_history and q.target is not None and _may_search(collection_permissions, q.target, q.item_node)):
             return HistoryResult(False, [], error_message="Operation not permitted.")
         r = _history.search(self._e, q)
         if collection_permissions is not None:  # 1回の確定が、他のコレクションも変えていることがある

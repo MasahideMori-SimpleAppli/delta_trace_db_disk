@@ -1,4 +1,4 @@
-/// delta_trace_db 0.11 で加わった機能と、0.11.2 までに直された不具合のうち、ディスク保存版で確かめること。
+/// delta_trace_db 0.11 で加わった機能と、0.11.3 までに直された不具合のうち、ディスク保存版で確かめること。
 /// 結果がインメモリ版と同じことは、compat/ の公開テストと random_queries.dart で確かめている。
 library;
 
@@ -377,6 +377,26 @@ void main() {
       );
     } finally {
       await a.close();
+    }
+  });
+
+  test("the length of the text is limited", () {
+    add(db, [
+      {"t": "漢字"},
+    ]);
+    for (final c in ["漢", "ー", "😀"]) {
+      for (final Object Function(String) q in [
+        (t) => RawQueryBuilder.searchText(target: "c", text: t).build(),
+        (t) => HistoryQuery(text: t),
+      ]) {
+        expect(db.executeQueryObject(q(c * 1000)).isSuccess, true);
+        final r = db.executeQueryObject(q(c * 1001));
+        expect(r.isSuccess, false);
+        expect(
+          r is HistoryResult ? r.errorMessage : (r as QueryResult).errorMessage,
+          "text must be 1000 characters or less.",
+        );
+      }
     }
   });
 }

@@ -80,6 +80,18 @@ class HistoryEntry {
   });
 }
 
+/// この条件で検索できるか。denyRegex も含めて、search か searchOne のクエリと同じように調べる。
+bool _maySearch(
+  Map<String, Permission> permissions,
+  String name,
+  QueryNode? node,
+) => [EnumQueryType.search, EnumQueryType.searchOne].any(
+  (t) => UtilQuery.checkPermissions(
+    Query(target: name, type: t, queryNode: node),
+    permissions,
+  ),
+);
+
 /// [what] ができるか。search は searchOne でもよい。
 bool _may(
   Map<String, Permission> permissions,
@@ -531,7 +543,7 @@ class Core {
     if (permissions != null &&
         !(allowHistory &&
             q.target != null &&
-            _may(permissions, q.target!, EnumQueryType.search))) {
+            _maySearch(permissions, q.target!, q.itemNode))) {
       return HistoryResult(
         isSuccess: false,
         commits: [],

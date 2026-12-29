@@ -13,7 +13,7 @@ Flutter Desktop のアプリと、コマンドのプログラムで使うこと�
 ## 必要なもの
 
 - Dart 3.8.1 以上（Flutter 3.32 以上）。試験をしたのは Dart 3.14 と Flutter 3.50.4 です
-- `delta_trace_db` 0.11.2 以上、0.12 未満
+- `delta_trace_db` 0.11.3 以上、0.12 未満
 
 Windows、macOS、Linux で使えます。Web では使えません。Android と iOS では試していません。
 
@@ -23,7 +23,7 @@ Windows、macOS、Linux で使えます。Web では使えません。Android �
 
 ```yaml
 dependencies:
-  delta_trace_db: ^0.11.2
+  delta_trace_db: ^0.11.3
   delta_trace_db_disk:
     path: ../delta_trace_db_disk/dart
   path_provider: ^2.1.0
@@ -235,9 +235,15 @@ await db.stats();  // ファイルの大きさ、整理の状況、開いたと�
 
 ファイル形式は変わらないので、前の版のデータベースは、そのまま開けます。
 
+### 0.7.0 から
+
+- `searchText` と `HistoryQuery` の `text` は、1000文字までになりました。超えると、クエリが失敗します。
+- `Permission([...], denyRegex: true)` にすると、`FieldMatchesRegex` を含むクエリ（`HistoryQuery` の `itemNode` も）を断ります。
+  時間のかかる正規表現でサーバーが止まることを防げます。
+
 ### 0.6.0 から
 
-`delta_trace_db` 0.11.2 以上が要ります。使い方は変わりません。
+`delta_trace_db` 0.11.3 以上が要ります。使い方は変わりません。
 
 ### 0.5.0 から
 

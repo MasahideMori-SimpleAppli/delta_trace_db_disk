@@ -1303,6 +1303,8 @@ class QueryRun<T> {
     if ((q.offset ?? 0) < 0 || (q.limit ?? 0) < 0) {
       throw ArgumentError("offset and limit must be 0 or greater.");
     }
+    final String? error = tooLong(q.text!);
+    if (error != null) return _result(length: c.length, error: error);
     final search = TextSearch(q.text!);
     if (search.words.isEmpty) {
       return _result(length: c.length, error: "text has no words to look for.");

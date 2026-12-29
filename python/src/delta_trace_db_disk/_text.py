@@ -12,8 +12,8 @@ import operator
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from delta_trace_db.db.util_text import _BAR, _CHUNK, _COMPOUND, _KANJI, _KATA, _HIRA, _LATIN, _LOOSE, _OKURI, \
-    _ONE_KANJI, _TOKEN, _TWO, _WORD, _has_kata, _has_width, _pairs, normalize
+from delta_trace_db.db.util_text import MAX_TEXT_LENGTH, _BAR, _CHUNK, _COMPOUND, _KANJI, _KATA, _HIRA, _LATIN, _LOOSE, \
+    _OKURI, _ONE_KANJI, _TOKEN, _TWO, _WORD, _has_kata, _has_width, _pairs, normalize
 
 
 def normalize_all(docs: List[str]) -> Tuple[List[str], str]:
@@ -34,6 +34,11 @@ def normalize_all(docs: List[str]) -> Tuple[List[str], str]:
         out = [normalize(d) for d in docs]
         s = "\0".join(out)
     return out, s
+
+
+def too_long(text: str) -> Optional[str]:
+    """探す文章が長すぎるときのエラーメッセージ。長さの上限は delta_trace_db と同じ。"""
+    return f"text must be {MAX_TEXT_LENGTH} characters or less." if len(text) > MAX_TEXT_LENGTH else None
 
 
 def _parts(text: str) -> List[str]:

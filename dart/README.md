@@ -15,7 +15,7 @@ applications and command line tools.
 - The files are the same as those of the Python version. Either can open and continue a database made by the other.
 - No other database or native library is needed.
 
-Dart 3.8.1 or later and `delta_trace_db` 0.11.2 (below 0.12) are required. It works on Windows, macOS and Linux.
+Dart 3.8.1 or later and `delta_trace_db` 0.11.3 (below 0.12) are required. It works on Windows, macOS and Linux.
 Android and iOS have not been tested. It does not work on the web.
 
 ```dart
@@ -34,7 +34,10 @@ final r = await db.executeQuery<Map<String, dynamic>>(
 
 ## Updating from older versions
 
-The files are the same. From 0.6.0, only `delta_trace_db` 0.11.2 or later is required.
+The files are the same. From 0.6.0, only `delta_trace_db` 0.11.3 or later is required.
+
+From 0.7.1, `text` of `searchText` and `HistoryQuery` can have up to 1000 characters. The query fails if it is longer.
+With `Permission([...], denyRegex: true)`, queries with `FieldMatchesRegex` (also `itemNode` of `HistoryQuery`) are not permitted.
 
 From 0.5.0, `ExtraQuery`, `ExtraQueryResult` and the `FieldUpdate` of this package were removed, because `delta_trace_db` has them
 now: use `RawQueryBuilder.patch(...).build()` and so on, and `QueryResult`. `patch`, `patchOne`, `upsert` and `searchText` need their own

@@ -391,6 +391,11 @@ def test_permissions_of_the_extra_queries(db):
     q = HistoryQuery("c")
     assert ok(q, T.search, h=True) and not ok(q, T.search) and not ok(q, T.update, h=True)
     assert not ok(HistoryQuery(), T.search, h=True)  # 全てのコレクションの履歴は見せない
+    deny = {"c": Permission([T.search], deny_regex=True)}
+    for node, expected in ((FieldEquals("k", 1), True), (NotNode(FieldMatchesRegex("k", "1")), False)):
+        for q in (HistoryQuery("c", item_node=node), B.search("c", node).build()):
+            assert db.execute_query_object(q, deny, allow_history=True).is_success == expected
+            assert ok(q, T.search, h=True)
     n = 2
     assert not ok(UndoQuery(n), T.search, T.update) and not ok(UndoQuery(n), T.search, T.add, h=True)
     assert ok(UndoQuery(n), T.search, T.update, h=True)

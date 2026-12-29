@@ -49,7 +49,8 @@ class HistoryQuery extends CloneableFile {
   /// condition at some time in the history, including items that have been
   /// deleted. Use a field that does not change, such as an ID.
   /// [target] is required.
-  /// * [text] : Words to look for in the Cause (what, why, from and context).
+  /// * [text] : Words to look for in the Cause (what, why, from and context),
+  /// up to 1000 characters.
   /// All of the words are required. Upper and lower case, full and half width,
   /// and hiragana and katakana are not distinguished.
   /// * [who] : The id of the Actor in the Cause.

@@ -695,6 +695,8 @@ def _search_text(q: Query, c: Col) -> QueryResult:
     for name, v in (("offset", q.offset), ("limit", q.limit)):
         if v is not None and v < 0:
             raise ValueError(f"{name} must be 0 or greater.")
+    if error := _text.too_long(q.text):
+        return QueryResult(False, q.target, q.type, [], c.length, 0, 0, error)
     search = _text.TextSearch(q.text)
     if not search.words:
         return QueryResult(False, q.target, q.type, [], c.length, 0, 0, "text has no words to look for.")

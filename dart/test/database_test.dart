@@ -400,6 +400,26 @@ void main() {
     expect(ok(q, [search]), false);
     expect(ok(q, [update], history: true), false);
     expect(ok(HistoryQuery(), [search], history: true), false);
+    final deny = {
+      "c": Permission([search], denyRegex: true),
+    };
+    for (final (item, expected) in [
+      (node, true),
+      (NotNode(FieldMatchesRegex("k", "1")), false),
+    ]) {
+      for (final Object i in [
+        HistoryQuery(target: "c", itemNode: item),
+        RawQueryBuilder.search(target: "c", queryNode: item).build(),
+      ]) {
+        final r = db.executeQueryObject(
+          i,
+          collectionPermissions: deny,
+          allowHistory: true,
+        );
+        expect(r.isSuccess, expected);
+        expect(ok(i, [search], history: true), true);
+      }
+    }
     q = UndoQuery(2);
     expect(ok(q, [search, update]), false);
     expect(ok(q, [search, append], history: true), false);

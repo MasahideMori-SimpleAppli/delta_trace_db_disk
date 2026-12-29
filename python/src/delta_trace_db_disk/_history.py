@@ -546,6 +546,8 @@ def _word_filter(w: _text.Word) -> Optional[Callable[[bytes, bytes], bool]]:
 
 
 def _search(engine, q: HistoryQuery, names: Set[str]) -> HistoryResult:
+    if q.text and (error := _text.too_long(q.text)):
+        return HistoryResult(False, [], error_message=error)
     past = Past(engine)
     done = past.oldest
     tracker = _ItemTracker(q, names, past) if q.item_node is not None else None

@@ -44,6 +44,14 @@ def path(tmp_path):
     return p
 
 
+def still_open(p):
+    """p の中の、このプロセスが開いているファイル。Linux 以外では調べない。"""
+    if sys.platform != "linux":
+        return []
+    fds = [f"/proc/self/fd/{x}" for x in os.listdir("/proc/self/fd")]
+    return [os.readlink(x) for x in fds if os.path.exists(x) and os.readlink(x).startswith(p)]
+
+
 def names(p, end):
     return sorted(n for n in os.listdir(p) if n.endswith(end))
 
@@ -123,6 +131,7 @@ def test_damage_is_detected(path, tmp_path, end):
                         assert end == ".dtl" and db.stats()["dropped_bytes"] > 0 and data(db) == list(range(3002)), at
             except CorruptedError:
                 pass
+            assert still_open(p) == [], (name, at)  # Windows では、残っているとフォルダを消せない
             shutil.rmtree(p)
 
 
@@ -209,7 +218,6 @@ def test_no_file_stays_open_after_a_failed_decode(path, damaged):
     try:
         with pytest.raises(CorruptedError if damaged else DecodeError):
             DeltaTraceDiskDatabase(path, **k)
-        fds = [f"/proc/self/fd/{x}" for x in os.listdir("/proc/self/fd")]
-        assert not [x for x in fds if os.path.exists(x) and os.readlink(x).startswith(path)]
+        assert still_open(path) == []
     finally:
         gc.enable()

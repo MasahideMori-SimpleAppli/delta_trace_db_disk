@@ -80,10 +80,13 @@ class Engine:
             os.makedirs(self._dir, exist_ok=True)
         elif not os.path.isdir(self._dir):
             raise FileNotFoundError(f"The database does not exist: {self.path}")
+        self._fd: Optional[int] = None
         self._dirlock = DirectoryLock(self._dir)
         try:
             self._open(create)
         except BaseException:
+            if self._fd is not None:
+                os.close(self._fd)
             self._dirlock.release()
             raise
         self.request_compaction()

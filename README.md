@@ -15,7 +15,8 @@ A disk-based version of DeltaTraceDB, for servers (Python) and for desktop appli
 - `docs/UPDATING.md`: notes on updating from older versions (Japanese).
 - `docs/DEVELOPMENT.md`: notes for people who change the packages (Japanese).
 
-The first two numbers of the version (0.11) are the same as those of the supported `delta_trace_db`. The last number can be different.
+The version number is the same as that of the supported `delta_trace_db`. Updates of only this package have a suffix, such as
+`0.11.3.post1` (Python) and `0.11.3+1` (Dart).
 
 [CHANGELOG.md](CHANGELOG.md) lists the changes (Japanese).
 
@@ -34,7 +35,7 @@ DeltaTraceDB のディスク保存版です。サーバー（Python）と、デ�
 - `docs/UPDATING.md`: 前の版から更新するときの注意
 - `docs/DEVELOPMENT.md`: パッケージを変更する人のための説明
 
-版の番号の「0.11」までは、対応する `delta_trace_db` と同じです。最後の数字は、同じとは限りません。変更点は [CHANGELOG.md](CHANGELOG.md) にあります。
+版の番号は、対応する `delta_trace_db` と同じです。このパッケージだけの更新には、Python版は `0.11.3.post1`、Dart版は `0.11.3+1` のように枝番を付けます。変更点は [CHANGELOG.md](CHANGELOG.md) にあります。
 
 ## License
 

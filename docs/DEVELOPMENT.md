@@ -20,7 +20,8 @@
   範囲を進めるまで、両方を使う人は `delta_trace_db` を更新できません。そのため、`delta_trace_db` を出すたびに、
   下の3つの OS での試験を通してから、このパッケージも出します。
 - 版番号は、`python/pyproject.toml`、`python/src/delta_trace_db_disk/_server.py` の `VERSION`、`dart/pubspec.yaml` の3か所を揃えます。
-  「0.11」までは `delta_trace_db` に合わせ、最後の数字は、このパッケージの修正ごとに上げます。
+  番号は `delta_trace_db` と同じにします。このパッケージだけを直したときは、Python版は `0.11.3.post1`、Dart版は `0.11.3+1` のように
+  枝番を付けます（PyPI は `+1` の形を受け付けません）。新しい機能は、できるだけ `delta_trace_db` の次の版と一緒に出します。
   `CHANGELOG.md` と `dart/CHANGELOG.md`（pub.dev 用、英語）にも、その版の項目を足します。
 - インメモリ版との比較（`random_queries`）と、Python版と Dart版の比較（`dart/test/cross/cross.py`）を行います。
 

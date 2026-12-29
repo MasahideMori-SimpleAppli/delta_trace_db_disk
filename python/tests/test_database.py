@@ -11,8 +11,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from delta_trace_db import *
 
+import encoding
 from delta_trace_db_disk import *
-from delta_trace_db_disk import _engine, _files, _query, _state
+from delta_trace_db_disk import _coded, _engine, _files, _query, _state
 
 B = RawQueryBuilder
 
@@ -118,6 +119,7 @@ def manifest(path):
 NAN, INF = float("nan"), float("inf")
 
 
+@pytest.mark.skipif(encoding.ON, reason=encoding.PLAIN_ONLY)
 @pytest.mark.parametrize("n", [1, 100])
 def test_non_finite_numbers(path, tmp_path, n):
     values = [NAN, INF, -INF, [NAN, 1.5], {"k": [INF]}, 1.5, 1.7976931348623157e308, None, "NaN", {"$float": "x"}, {"$float": 1}]
@@ -188,6 +190,7 @@ def test_a_map_in_the_form_of_nan_is_read_as_a_number(path):
             db.compact()
 
 
+@pytest.mark.skipif(encoding.ON, reason=encoding.PLAIN_ONLY)
 def test_the_format_changes_only_when_needed(path):
     """NaN か無限大を保存するまでは、0.2.0 までの版でも開ける形式のまま。"""
     ops = lambda db: [op for meta, parts in db._e.commits() for op, *_ in parts if op[0] == "format"]
@@ -592,6 +595,7 @@ def test_history_can_be_executed_on_the_memory_version(path):
         assert m.to_dict() == db.to_dict()
 
 
+@pytest.mark.skipif(encoding.ON, reason=encoding.PLAIN_ONLY)
 def test_purge_removes_old_values_from_the_files(path):
     def remains(word):
         out = []
@@ -734,6 +738,7 @@ def prepared(path):
         return db.to_dict()
 
 
+@pytest.mark.skipif(encoding.ON, reason=encoding.PLAIN_ONLY)
 def test_damage_in_every_file_is_detected(path, tmp_path):
     import random
     import shutil
@@ -777,6 +782,7 @@ def test_missing_files_are_detected(path, tmp_path):
             DeltaTraceDiskDatabase(copy)
 
 
+@pytest.mark.skipif(encoding.ON, reason=encoding.PLAIN_ONLY)
 def test_newer_format_is_refused(path):
     prepared(path)
     p = os.path.join(path, "MANIFEST")
@@ -791,13 +797,13 @@ def test_newer_format_is_refused(path):
 def test_disk_full_keeps_the_database_usable(path, monkeypatch):
     with DeltaTraceDiskDatabase(path) as db:
         add(db, [{"a": 1}])
-        real = _engine.write_all
+        real = _coded.write_all
 
         def full(fd, data, pos):
             real(fd, data[:20], pos)
             raise OSError(errno.ENOSPC, "No space left on device")
 
-        monkeypatch.setattr(_engine, "write_all", full)
+        monkeypatch.setattr(_coded, "write_all", full)
         with pytest.raises(WriteFailedError):
             add(db, [{"a": 2}])
         assert items(db) == [{"a": 1}]

@@ -144,6 +144,10 @@ def write_all(fd: int, data, pos: int) -> None:
         view, pos = view[n:], pos + n
 
 
+def truncate(fd: int, size: int) -> None:
+    os.ftruncate(fd, size)
+
+
 _turn = threading.local()
 
 
@@ -193,6 +197,22 @@ class ReadFile:
             b += more
         give_way()
         return b
+
+    def peek(self, off: int, size: int) -> bytes:
+        """read と同じ。ただし、変換したファイルの壊れている所は、エラーにせず 0 にする。"""
+        return self.read(off, size)
+
+    def length(self) -> int:
+        """大きさ。末尾の書きかけの部分も含む。"""
+        return os.fstat(self.fd).st_size
+
+    def used(self) -> int:
+        """大きさ。変換したファイルでは、末尾の読めない部分を除く。"""
+        return self.length()
+
+    def physical(self, size: int) -> int:
+        """先頭から size バイトまでの分が、ファイルの中で占める大きさ。"""
+        return size
 
     def __del__(self):
         try:

@@ -19,8 +19,10 @@ import time
 
 from delta_trace_db import *
 
+import encoding
 from delta_trace_db_disk import DeltaTraceDiskDatabase, _compact, _engine, _format, _history, _logindex, _query, _state
 
+encoding.install()
 B = RawQueryBuilder
 T = EnumQueryType
 VERBOSE = bool(os.environ.get("VERBOSE"))

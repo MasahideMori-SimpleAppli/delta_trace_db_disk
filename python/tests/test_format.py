@@ -10,6 +10,7 @@ import pytest
 
 from delta_trace_db import DeltaTraceDatabase, FieldEquals, Query, RawQueryBuilder
 
+import encoding
 from delta_trace_db_disk import DeltaTraceDiskDatabase
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "format_data")
@@ -30,6 +31,7 @@ def expected(name):
         return f.read().strip()
 
 
+@pytest.mark.skipif(encoding.ON, reason=encoding.PLAIN_ONLY)
 def test_the_package_reads_the_shared_data(tmp_path, name, expected):
     shutil.copytree(os.path.join(DATA, "db" + name), tmp_path / "db")
     with DeltaTraceDiskDatabase(tmp_path / "db") as db:
@@ -59,6 +61,7 @@ def test_the_shared_data_is_the_same_as_the_memory_version():
     assert m.collection("c").raw[1]["v"] == float("inf")
 
 
+@pytest.mark.skipif(encoding.ON, reason=encoding.PLAIN_ONLY)
 def test_a_database_made_by_0_1_0(tmp_path):
     """比較の規則が変わる前の版で作ったデータベースも、中身と過去の状態が変わらずに読める。"""
     shutil.copytree(os.path.join(DATA, "db_0_1_0"), tmp_path / "db")

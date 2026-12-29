@@ -28,9 +28,9 @@ ENV = dict(os.environ, PYTHONPATH=os.path.join(PYTHON, "src"), PYTHONUTF8="1")
 results = []
 
 
-def run(name, command, cwd, show=False):
+def run(name, command, cwd, show=False, **env):
     t = time.monotonic()
-    p = subprocess.run(command, cwd=cwd, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
+    p = subprocess.run(command, cwd=cwd, env={**ENV, **env}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
                        errors="replace")
     seconds = time.monotonic() - t
     results.append((name, p.returncode, seconds))
@@ -39,7 +39,7 @@ def run(name, command, cwd, show=False):
 
 
 def together(jobs):
-    ts = [threading.Thread(target=run, args=j) for j in jobs]
+    ts = [threading.Thread(target=run, args=j[:3], kwargs=j[3] if len(j) > 3 else {}) for j in jobs]
     [t.start() for t in ts], [t.join() for t in ts]
 
 
@@ -71,6 +71,9 @@ def main(parts):
             script = lambda name, *a: [sys.executable, os.path.join("tests", name), seed, *a]
             cross = lambda name, *a: [sys.executable, os.path.join("test", "cross", name), *a]
             if py:
+                encoded = {"DTDB_TEST_ENCODE": "65536"}
+                together([(f"python {x.split('_')[0]} encoded", script(x + ".py", "50"), PYTHON, encoded)
+                          for x in ("kill_processes", "power_loss", "random_queries", "random_extra")])
                 together([("python kill", script("kill_processes.py", "50"), PYTHON),
                           ("python power loss", script("power_loss.py", "50"), PYTHON),
                           ("python random", script("random_queries.py", "50"), PYTHON),

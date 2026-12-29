@@ -11,7 +11,9 @@ import threading
 import zlib
 from typing import Dict, Optional, Set, Tuple
 
-from delta_trace_db_disk._files import open_to_write, write_all
+from delta_trace_db_disk._coded import PLAIN, Plain
+from delta_trace_db_disk._files import open_to_write
+from delta_trace_db_disk.errors import CorruptedError, WriteFailedError
 
 MAGIC = b"DTDBTXT2"
 _REC = struct.Struct("<QII")  # 塊の位置, 大きさ, CRC
@@ -28,7 +30,8 @@ def sign_name(data_name: str) -> str:
 
 
 class Signs:
-    def __init__(self):
+    def __init__(self, io: Plain = PLAIN):
+        self._io = io
         self._lock = threading.Lock()
         self._files: Dict[str, Dict[int, bytes]] = {}  # データファイルのパス -> {塊の位置: 印}
         self._new: Set[Tuple[str, int]] = set()
@@ -40,9 +43,8 @@ class Signs:
         if d is None:
             d = self._files[path] = {}
             try:
-                with open(sign_name(path), "rb") as f:
-                    b = f.read()
-            except OSError:
+                b = self._io.read_file(sign_name(path))
+            except (OSError, CorruptedError):
                 b = b""
             pos = len(MAGIC) if b[:len(MAGIC)] == MAGIC else 0
             while pos and pos + _REC.size <= len(b):
@@ -53,6 +55,10 @@ class Signs:
                 d[off] = mark
                 self.size += n
                 pos += _REC.size + n
+            if self._io.coded and pos < len(b):  # 途中からは書き足せないので、作り直す
+                self.size -= sum(map(len, d.values()))
+                d.clear()
+                pos = 0
             self._ends[path] = pos
         return d
 
@@ -88,12 +94,13 @@ class Signs:
                 try:
                     fd = open_to_write(sign_name(path), create=True)
                     try:
-                        os.ftruncate(fd, end)
-                        write_all(fd, data, end)
+                        f = self._io.open(sign_name(path))
+                        self._io.truncate(fd, f, end)
+                        self._io.write(fd, f, self._io.encode(data, end), end)
                     finally:
                         os.close(fd)
                     self._ends[path] = end + len(data)
-                except OSError:
+                except (OSError, CorruptedError, WriteFailedError):
                     pass
 
     def forget(self, path: str) -> None:

@@ -20,10 +20,12 @@ import time
 
 from delta_trace_db import *
 
+import encoding
 from delta_trace_db_disk import DeltaTraceDiskDatabase, DiskDatabaseError, \
-    HistoryQuery, UndoQuery, _engine, _files, _state
+    HistoryQuery, UndoQuery, _coded, _engine, _files, _state
 from delta_trace_db_disk._state import Cache
 
+encoding.install()
 B = RawQueryBuilder
 POINTS = ["log_write", "log_written", "log_synced", "new_log", "frozen", "log_indexed", "compact_mid", "compact_data",
           "compact_manifest", "before_install", "installed", "collected", "purge_pinned", "purge_mid", "torn", "random",
@@ -115,7 +117,7 @@ def child(path: str, seed: int, where: str) -> None:
     die = lambda: os.kill(os.getpid(), KILL)
     if where == "torn":
         left = [r.randrange(1, 30)]
-        write = _engine.write_all
+        write = _coded.write_all
 
         def torn(fd, data, pos):
             left[0] -= 1
@@ -124,7 +126,7 @@ def child(path: str, seed: int, where: str) -> None:
                 die()
             write(fd, data, pos)
 
-        _engine.write_all = torn
+        _coded.write_all = torn
     elif where not in ("random", "worker"):
         left = [r.randrange(1, 40 if where.startswith("log") else 4)]
 

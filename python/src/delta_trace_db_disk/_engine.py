@@ -19,9 +19,10 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from delta_trace_db_disk import _format as fmt
+from delta_trace_db_disk._coded import Plain
 from delta_trace_db_disk._compact import compact, live_bytes, log_name
-from delta_trace_db_disk._files import WINDOWS, DirectoryLock, ReadFile, give_way, long_path, open_to_write, point, read_file, \
-    remove, replace_file, sync_dir, sync_fd, write_all, write_file
+from delta_trace_db_disk._files import WINDOWS, DirectoryLock, ReadFile, give_way, long_path, open_to_write, point, remove, \
+    replace_file, sync_dir, sync_fd
 from delta_trace_db_disk._format import IndexRun
 from delta_trace_db_disk._logindex import LogIndex, index_name
 from delta_trace_db_disk._signs import Signs
@@ -48,12 +49,14 @@ def now() -> str:
 
 
 class Engine:
-    def __init__(self, path: str, create: bool, sync: bool, compact_bytes: int, compaction: str, cache_blocks: int):
+    def __init__(self, path: str, create: bool, sync: bool, compact_bytes: int, compaction: str, cache_blocks: int,
+                 io: Plain):
         self.path = os.path.abspath(path)
         self._dir = long_path(self.path)  # ファイルの操作に使う形
         self.sync = sync
         self.compact_bytes = compact_bytes
         self.compaction = compaction
+        self._io = io
         self._blocks = Cache(cache_blocks)
         self._indexes = Cache(max(cache_blocks // 50, 64))
         self._clock = threading.RLock()
@@ -64,7 +67,7 @@ class Engine:
         self._running = False
         self._proc: Optional[subprocess.Popen] = None
         self._broken: Optional[str] = None
-        self._signs = Signs()
+        self._signs = Signs(io)
         self._ilock = threading.Lock()
         self._logs = Cache(LOG_INDEXES)
         self._tail: Tuple[int, LogIndex] = (0, LogIndex())  # 書いている途中のログの目次。履歴を使うときに続きを加える
@@ -93,7 +96,7 @@ class Engine:
         names = os.listdir(self._dir)
         if "MANIFEST" not in names:
             if any(n.startswith("data-") for n in names) or any(
-                    n.startswith("log-") and os.path.getsize(self._p(n)) > len(fmt.LOG_HEADER) for n in names):
+                    n.startswith("log-") and self._io.open(self._p(n)).used() > len(fmt.LOG_HEADER) for n in names):
                 raise CorruptedError("MANIFEST is missing.")
             if not create:
                 raise FileNotFoundError(f"The database does not exist: {self.path}")
@@ -102,10 +105,11 @@ class Engine:
             m = {"format": fmt.FIRST_FORMAT, "id": uuid.uuid4().hex, "commit": 0, "at": now(), "log": 1,
                  "next_cid": 1, "next_file": 1, "indexes": {}, "files": {}, "cols": []}
             self._new_log(1)
-            write_file(self._p(savepoint_name(0)), fmt.encode_manifest(m))
-            write_file(self._p("MANIFEST.0.tmp"), fmt.encode_manifest(m))
+            self._io.write_file(self._p(savepoint_name(0)), fmt.encode_manifest(m))
+            self._io.write_file(self._p("MANIFEST.0.tmp"), fmt.encode_manifest(m))
             replace_file(self._p("MANIFEST.0.tmp"), self._p("MANIFEST"))
-        self.manifest = m = fmt.decode_manifest(read_file(self._p("MANIFEST")))
+        self._io.check(self._p("MANIFEST"))
+        self.manifest = m = fmt.decode_manifest(self._io.read_file(self._p("MANIFEST")))
         self.state = State()
         self.state.load(m, self._files(m))
         n = m["log"]
@@ -116,13 +120,13 @@ class Engine:
             if not os.path.exists(path):
                 raise CorruptedError(f"{log_name(n)} is missing.")
             last = not os.path.exists(self._p(log_name(n + 1)))
-            size = os.path.getsize(path)
-            f = ReadFile(path)
+            f = self._io.open(path)
+            size = f.length()
             if not fmt.LogReader(f, size).header_ok():
-                if not last or size > len(fmt.LOG_HEADER):
+                if not last or f.used() > len(fmt.LOG_HEADER):
                     raise CorruptedError(f"{log_name(n)} is damaged.")
                 self._new_log(n)
-                size, f = len(fmt.LOG_HEADER), ReadFile(path)
+                size, f = len(fmt.LOG_HEADER), self._io.open(path)
             good, _, complete = self.state.replay_log(f, size)
             if last:
                 break
@@ -142,7 +146,7 @@ class Engine:
                 raise CorruptedError(f"{log_name(n)} is damaged at {good}.")
             self.dropped_bytes = size - good
             logger.warning("Dropped %d bytes of an unfinished commit at the end of %s.", size - good, path)
-            os.ftruncate(self._fd, good)
+            self._io.truncate(self._fd, f, good)
         # 前回のプロセスが書き切りを待たずに落ちていても、ここから先は確実に残るようにする
         sync_fd(self._fd, whole=True)
         sync_dir(self._dir)
@@ -155,7 +159,7 @@ class Engine:
         for k, name in m["files"].items():
             path = self._p(name)
             try:
-                opened[int(k)] = old.get(path) or ReadFile(path)
+                opened[int(k)] = old.get(path) or self._io.open(path)
             except FileNotFoundError:
                 raise CorruptedError(f"{name} is missing.") from None
         self._open_files = {f.path: f for f in opened.values()}
@@ -168,7 +172,7 @@ class Engine:
         return getattr(self, "_open_files", {})
 
     def _new_log(self, n: int) -> None:
-        write_file(self._p(log_name(n)), fmt.LOG_HEADER)
+        self._io.write_file(self._p(log_name(n)), fmt.LOG_HEADER)
         sync_dir(self._dir)
 
     def close(self) -> None:
@@ -257,7 +261,7 @@ class Engine:
         if self._size > start:  # 途中まで流した大きな変更を取り消す
             self._size = start
             try:
-                os.ftruncate(self._fd, start)
+                self._io.truncate(self._fd, self._read, start)
                 sync_fd(self._fd, whole=True)
                 self._durable = start
             except OSError as e:
@@ -267,8 +271,13 @@ class Engine:
         """ログの末尾に書く。書けなければ、確定前の位置まで戻す。"""
         pos = self._size
         try:
+            data = self._io.encode(frame, pos)
+        except WriteFailedError:
+            self._abort(start)
+            raise
+        try:
             point("log_write")
-            write_all(self._fd, frame, pos)
+            self._io.write(self._fd, self._read, data, pos)
         except OSError as e:
             self._size = pos + 1
             self._abort(start)
@@ -386,7 +395,7 @@ class Engine:
                 self._discard(token)
                 raise
             tmp = self._p(info["manifest"])
-            m = fmt.decode_manifest(read_file(tmp))
+            m = fmt.decode_manifest(self._io.read_file(tmp))
             with self._admin:
                 self.check_open()
                 bases = self._load_bases(m)
@@ -433,7 +442,7 @@ class Engine:
             self._frozen_bytes += self._size
             self._fd, self._log, self._size = fd, n, len(fmt.LOG_HEADER)
             self._durable = self._size
-            self._read = ReadFile(self._p(log_name(n)))
+            self._read = self._io.open(self._p(log_name(n)))
         with self._lock:
             marks = {}
             for c in self.state.cols.values():
@@ -450,7 +459,7 @@ class Engine:
 
     def _run_worker(self, args: Dict[str, Any]) -> Dict[str, Any]:
         # 1つの実行ファイルにまとめたアプリでは、sys.executable はアプリ自身なので使えない
-        if self.compaction != "thread" and sys.executable and not getattr(sys, "frozen", False):
+        if self.compaction != "thread" and not self._io.coded and sys.executable and not getattr(sys, "frozen", False):
             exe, flags = sys.executable, 0
             if WINDOWS:
                 # venv の python.exe は、本物を起動するだけの別のプログラムなので、本物を直接起動する
@@ -491,7 +500,7 @@ class Engine:
                 # sys.executable が Python ではない環境など。このプロセスの中でやり直す
                 logger.warning("The compaction process ended with %d, so a thread is used: %s",
                                proc.returncode, err[-2000:])
-        return compact(**args)
+        return compact(**args, io=self._io)
 
     def _load_bases(self, m: Dict[str, Any]) -> Dict[int, Base]:
         files = self._files(m)
@@ -522,7 +531,7 @@ class Engine:
         with self._admin:
             for n in os.listdir(self._dir):
                 if n.startswith("savepoint-") and n.endswith(".dts"):
-                    m = fmt.decode_manifest(read_file(self._p(n)))
+                    m = fmt.decode_manifest(self._io.read_file(self._p(n)))
                     out[m["commit"]] = m
         return dict(sorted(out.items()))
 
@@ -552,7 +561,7 @@ class Engine:
     def _pin(self) -> int:
         """今の MANIFEST を、履歴をたどる起点として残す。"""
         name = savepoint_name(self.manifest["commit"])
-        write_file(self._p(name + ".tmp"), fmt.encode_manifest(self.manifest))
+        self._io.write_file(self._p(name + ".tmp"), fmt.encode_manifest(self.manifest))
         replace_file(self._p(name + ".tmp"), self._p(name))
         return self.manifest["commit"]
 
@@ -592,8 +601,8 @@ class Engine:
     def _log_files(self, first: int, last: int, size: int) -> List[Tuple[ReadFile, int]]:
         out = []
         for n in range(first, last + 1):
-            p = self._p(log_name(n))
-            out.append((ReadFile(p), size if n == last else os.path.getsize(p)))
+            f = self._io.open(self._p(log_name(n)), size if n == last else None)
+            out.append((f, size if n == last else f.length()))
         return out
 
     def commits(self) -> Iterator[Tuple[Dict[str, Any], List[Tuple[list, ReadFile, int]]]]:
@@ -621,7 +630,7 @@ class Engine:
                 for k, name in m["files"].items():
                     p = self._p(name)
                     if p not in opened:
-                        opened[p] = ReadFile(p)
+                        opened[p] = self._io.open(p)
                     files[int(k)] = opened[p]
                 bases.append((m, Files(files, Cache(2000), Cache(1))))
             first = ms[0]["log"]
@@ -632,7 +641,7 @@ class Engine:
         """ログの目次。書き終えたログのものはファイルから読み、無ければログから作る。"""
         def make():
             p = self._p(index_name(n))
-            x = LogIndex.load(p, size)
+            x = LogIndex.load(p, size, self._io)
             if x is None:
                 x = LogIndex().extend(f, size).snapshot()
             return x
@@ -690,20 +699,22 @@ class Engine:
             first = min(m["log"] for m in [start, *keep.values()])
             for n in range(first, max(last, start["log"]) + 1):
                 if n > last:  # 起点の後に確定が無い
-                    write_file(os.path.join(dest, log_name(n)), fmt.LOG_HEADER)
+                    self._io.write_file(os.path.join(dest, log_name(n)), fmt.LOG_HEADER)
                 else:
                     self._copy(log_name(n), dest, (size if stop is None else stop) if n == last else None)
                     if n < last and os.path.exists(self._p(index_name(n))):
                         self._copy(index_name(n), dest)
             for c, m in keep.items():
-                write_file(os.path.join(dest, savepoint_name(c)), fmt.encode_manifest(m))
-            write_file(os.path.join(dest, "MANIFEST.0.tmp"), fmt.encode_manifest(start))
+                self._io.write_file(os.path.join(dest, savepoint_name(c)), fmt.encode_manifest(m))
+            self._io.write_file(os.path.join(dest, "MANIFEST.0.tmp"), fmt.encode_manifest(start))
             sync_dir(dest)
             replace_file(os.path.join(dest, "MANIFEST.0.tmp"), os.path.join(dest, "MANIFEST"))
             sync_dir(os.path.dirname(dest))
         return commit
 
     def _copy(self, name: str, dest: str, size: Optional[int] = None) -> None:
+        if size is not None:
+            size = self._io.open(self._p(name), size).physical(size)
         with open(self._p(name), "rb") as a, open(os.path.join(dest, name), "wb") as b:
             if size is None:
                 shutil.copyfileobj(a, b, 1 << 20)
@@ -754,9 +765,9 @@ class Engine:
                         continue
                     seen.add((name, ref[1]))
                     try:
-                        f = self.state_files().get(self._p(name)) or ReadFile(self._p(name))
+                        f = self.state_files().get(self._p(name)) or self._io.open(self._p(name))
                         b = f.read(ref[1], ref[2])
-                    except OSError as e:
+                    except (CorruptedError, OSError) as e:
                         bad.append(f"{name}: {e}")
                         continue
                     if len(b) != ref[2] or fmt.zlib.crc32(b) != ref[3]:

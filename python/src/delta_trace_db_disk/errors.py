@@ -25,6 +25,16 @@ class CorruptedError(DiskDatabaseError):
     """
 
 
+class DecodeError(DiskDatabaseError):
+    """
+    (en) The database cannot be read with the specified encode and decode: they were not
+    specified, were specified for a database made without them, or use a wrong key.
+
+    (ja) 指定された encode と decode では、データベースを読めません。指定していない、
+    変換せずに作ったデータベースに指定した、鍵が違う、のどれかです。
+    """
+
+
 class UnsupportedFormatError(DiskDatabaseError):
     """
     (en) The files were made by a newer, unknown version of the format.

@@ -11,6 +11,7 @@ import pytest
 
 from delta_trace_db import *
 
+import encoding
 from delta_trace_db_disk import DatabaseLockedError, DeltaTraceDiskDatabase, DiskDatabaseError, _engine, _files
 
 B = RawQueryBuilder
@@ -126,6 +127,7 @@ def test_a_long_path_with_other_letters(tmp_path):
         shutil.rmtree(_files.long_path(str(tmp_path)) if os.name != "nt" else "\\\\?\\" + str(tmp_path), ignore_errors=True)
 
 
+@pytest.mark.skipif(encoding.ON, reason=encoding.PLAIN_ONLY)
 def test_the_lock_is_released_when_a_process_is_killed(tmp_path):
     p = str(tmp_path / "db")
     code = "import sys,time; from delta_trace_db_disk import *\n" \

@@ -13,7 +13,8 @@ from array import array
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from delta_trace_db_disk import _format as fmt
-from delta_trace_db_disk._files import move, point, write_file
+from delta_trace_db_disk._coded import PLAIN, Plain
+from delta_trace_db_disk._files import move, point
 from delta_trace_db_disk.errors import CorruptedError
 
 MAGIC = b"DTDBIDX2"
@@ -34,9 +35,9 @@ def index_name(n: int) -> str:
     return f"log-{n:08d}.dtx"
 
 
-def make_index(path: str, n: int, index: "LogIndex", log_size: int) -> None:
+def make_index(path: str, n: int, index: "LogIndex", log_size: int, io: Plain = PLAIN) -> None:
     p = os.path.join(path, index_name(n))
-    write_file(p + ".tmp", index.encode(log_size))
+    io.write_file(p + ".tmp", index.encode(log_size))
     point("log_indexed")
     move(p + ".tmp", p)
 
@@ -167,12 +168,11 @@ class LogIndex:
         return _HEAD.pack(MAGIC, _crc(len(head), body), len(head)) + body
 
     @classmethod
-    def load(cls, path: str, log_size: int) -> Optional["LogIndex"]:
+    def load(cls, path: str, log_size: int, io: Plain = PLAIN) -> Optional["LogIndex"]:
         """無い、壊れている、別のログのもの、のどれかなら None"""
         try:
-            with open(path, "rb") as f:
-                b = f.read()
-        except OSError:
+            b = io.read_file(path)
+        except (OSError, CorruptedError):
             return None
         if len(b) < _HEAD.size:
             return None

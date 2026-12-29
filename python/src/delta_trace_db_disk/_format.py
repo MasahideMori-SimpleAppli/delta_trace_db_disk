@@ -133,7 +133,7 @@ class LogReader:
         self.pos = len(LOG_HEADER)
 
     def header_ok(self) -> bool:
-        return self._f.read(0, len(LOG_HEADER)) == LOG_HEADER
+        return self._f.peek(0, len(LOG_HEADER)) == LOG_HEADER
 
     def frame_at(self, pos: int):
         """(次の位置, 種類, メタ情報, rows の位置) を返す。正しく読めなければ None"""
@@ -142,13 +142,13 @@ class LogReader:
 
     def raw_frame_at(self, pos: int):
         """frame_at と同じだが、メタ情報は JSON のバイト列のまま返す。"""
-        h = self._f.read(pos, FRAME.size)
+        h = self._f.peek(pos, FRAME.size)
         if len(h) < FRAME.size:
             return None
         kind, crc, n = FRAME.unpack(h)
         if kind not in (COMMIT, PART) or pos + FRAME.size + n > self.size or n < 4:
             return None
-        body = self._f.read(pos + FRAME.size, n)
+        body = self._f.peek(pos + FRAME.size, n)
         if zlib.crc32(body) != crc:
             return None
         m = _U32.unpack_from(body)[0]
@@ -163,7 +163,7 @@ class LogReader:
         step = 1 << 20
         at = pos
         while at < self.size:
-            b = self._f.read(at, step + 3)
+            b = self._f.peek(at, step + 3)
             found = sorted(m.start() for m in _marks.finditer(b))
             after = at + step
             for i in found:

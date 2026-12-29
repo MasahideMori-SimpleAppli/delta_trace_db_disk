@@ -11,6 +11,7 @@ from delta_trace_db.query.nodes.query_node import QueryNode
 from delta_trace_db.query.util_warning import UtilWarning
 
 from delta_trace_db_disk import _history, _query as qr
+from delta_trace_db_disk._coded import PLAIN, Coded
 from delta_trace_db_disk._engine import Engine
 from delta_trace_db_disk._files import long_path, replace_file, sync_fd
 from delta_trace_db_disk._format import decode_item, encode_json, encode_value
@@ -89,7 +90,8 @@ class DeltaTraceDiskDatabase:
     """
 
     def __init__(self, path: Union[str, os.PathLike], *, create: bool = True, sync: bool = True,
-                 compact_bytes: int = 32 << 20, compaction: str = "process", cache_blocks: int = 50_000):
+                 compact_bytes: int = 32 << 20, compaction: str = "process", cache_blocks: int = 50_000,
+                 encode: Optional[Callable[[bytes], bytes]] = None, decode: Optional[Callable[[bytes], bytes]] = None):
         """
         (en) Opens the database in a directory. It is created if it does not exist.
 
@@ -114,20 +116,33 @@ class DeltaTraceDiskDatabase:
             "manual": compacts only when compact() is called.
         cache_blocks : int
             The number of blocks (up to 1000 items each) whose headers are kept in memory.
+        encode : Optional[Callable[[bytes], bytes]]
+            Converts the data before it is written, for example to encrypt it. It must be specified together
+            with decode when the database is created, and always after that. All files, backups and restored
+            databases are converted, but export_file is not. It is called from multiple threads, so it must be
+            thread-safe. With it, compaction is done in a thread instead of a process.
+        decode : Optional[Callable[[bytes], bytes]]
+            Converts the result of encode back. It must raise an exception or return other data if the data
+            or the key is wrong.
 
         Raises
         ------
         DatabaseLockedError
             If the database is already open.
+        DecodeError
+            If the database cannot be read with the specified encode and decode.
         CorruptedError
             If a file is damaged.
         """
+        if (encode is None) != (decode is None):
+            raise ValueError("Specify both encode and decode, or neither.")
         if compaction not in _COMPACTION:
             raise ValueError(f"compaction must be one of {_COMPACTION}.")
         if compact_bytes < 1 or cache_blocks < 1:
             raise ValueError("compact_bytes and cache_blocks must be positive.")
         self._listeners: Dict[str, Dict[Any, Callable[[], None]]] = {}
-        self._e = Engine(os.fspath(path), create, sync, compact_bytes, compaction, cache_blocks)
+        self._e = Engine(os.fspath(path), create, sync, compact_bytes, compaction, cache_blocks,
+                         PLAIN if encode is None or decode is None else Coded(encode, decode))
 
     def __enter__(self) -> "DeltaTraceDiskDatabase":
         return self

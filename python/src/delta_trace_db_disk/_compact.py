@@ -5,6 +5,7 @@
 既存のファイルは変更しない。結果は、新しいデータファイルと、新しい MANIFEST の候補になる。
 本体は候補の名前を変えるだけで切り替えられるので、別のプロセスで時間をかけて実行できる。
 """
+import functools
 import heapq
 import json
 import os
@@ -12,10 +13,11 @@ import sys
 import threading
 import time
 import zlib
-from typing import Any, Dict, Iterable, List, Tuple
+from typing import Any, Dict, Iterable, List, Set, Tuple
 
 from delta_trace_db_disk import _format as fmt
-from delta_trace_db_disk._files import WINDOWS, ReadFile, point, read_file, remove, sync_dir, sync_fd, write_file
+from delta_trace_db_disk._coded import PLAIN, Plain
+from delta_trace_db_disk._files import WINDOWS, point, remove, sync_dir, sync_fd
 from delta_trace_db_disk._format import IndexRun, encode_block, encode_index_block, index_head, index_key
 from delta_trace_db_disk._logindex import LogIndex, index_name, make_index
 from delta_trace_db_disk._state import Cache, Col, Files, State, load_row, merged_rows, nested, overlay, patched, \
@@ -36,7 +38,9 @@ def log_name(n: int) -> str:
 class Writer:
     """新しいデータファイル。"""
 
-    def __init__(self, path: str, fid: int, name: str):
+    def __init__(self, path: str, fid: int, name: str, io: Plain):
+        self.io = io
+        self._packer = io.packer()
         self.path = os.path.join(path, name)
         self.fid = fid
         self.name = name
@@ -45,15 +49,17 @@ class Writer:
 
     def add(self, b: bytes) -> list:
         """[ファイル, 位置, 大きさ, CRC]"""
-        self._f.write(b)
+        self._f.write(b if self._packer is None else self._packer.add(b))
         self.pos += len(b)
         return [self.fid, self.pos - len(b), len(b), zlib.crc32(b)]
 
     def flush(self) -> None:
+        if self._packer is not None:
+            self._f.write(self._packer.flush())
         self._f.flush()
 
     def close(self, sync: bool = True) -> None:
-        self._f.flush()
+        self.flush()
         if sync:
             sync_fd(self._f.fileno())
         self._f.close()
@@ -179,7 +185,7 @@ def _rebuild_index(c: Col, field: str, out: Writer, files: Files) -> List[Dict[s
         nonlocal tmp
         buf.sort()
         if tmp is None:
-            tmp = Writer(os.path.dirname(out.path), -1, out.name + ".tmp")
+            tmp = Writer(os.path.dirname(out.path), -1, out.name + ".tmp", out.io)
         runs.append(_write_run(tmp, iter(buf)))
         buf.clear()
 
@@ -196,7 +202,7 @@ def _rebuild_index(c: Col, field: str, out: Writer, files: Files) -> List[Dict[s
     if buf:
         flush()
     tmp.close(sync=False)
-    files.open[-1] = ReadFile(tmp.path)
+    files.open[-1] = out.io.open(tmp.path)
     remove(tmp.path)
     runs = _merge_runs(files, out, runs)
     del files.open[-1]
@@ -250,52 +256,56 @@ def live_bytes(m: Dict[str, Any]) -> Dict[int, int]:
     return use
 
 
-def _index_old_logs(path: str, first: int) -> None:
+def _index_old_logs(path: str, first: int, io: Plain) -> None:
     """0.4.0 までの版が残したログの目次を作る。1回の整理が長くならないよう、新しいものから少しずつ。"""
     left = OLD_LOGS
     names = set(os.listdir(path))
     for n in sorted((int(x[4:12]) for x in names if x.startswith("log-") and x.endswith(".dtl")), reverse=True):
         if n < first and index_name(n) not in names:
-            f = ReadFile(os.path.join(path, log_name(n)))
-            size = os.path.getsize(f.path)
+            f = io.open(os.path.join(path, log_name(n)))
+            size = f.length()
             left -= size
             if left < 0 and left + size < OLD_LOGS:
                 return
-            make_index(path, n, LogIndex().extend(f, size), size)
+            make_index(path, n, LogIndex().extend(f, size), size, io)
 
 
-def compact(path: str, last_log: int, token: str, full: bool = False) -> Dict[str, Any]:
+def _move(files: Files, sparse: Set[int], out: Writer, b: list) -> list:
+    """塊が、消えるファイルの中にあれば、新しいファイルに移す。"""
+    if len(b) == 8 and b[7]:
+        b = b[:7] + [[_move(files, sparse, out, p) for p in b[7]]]
+    if b[0] not in sparse:
+        return b
+    return out.add(files[b[0]].read(b[1], b[2])) + b[4:]
+
+
+def compact(path: str, last_log: int, token: str, full: bool = False, io: Plain = PLAIN) -> Dict[str, Any]:
     """
     MANIFEST と、last_log までのログから、新しい MANIFEST の候補を作る。
     """
     t0 = time.perf_counter()
-    m = fmt.decode_manifest(read_file(os.path.join(path, "MANIFEST")))
+    m = fmt.decode_manifest(io.read_file(os.path.join(path, "MANIFEST")))
     names = {int(k): v for k, v in m["files"].items()}
     fid = m["next_file"]
-    out = Writer(path, fid, f"data-{fid:08d}-{token}.dtc")
+    out = Writer(path, fid, f"data-{fid:08d}-{token}.dtc", io)
     names[fid] = out.name
-    files = Files({i: ReadFile(os.path.join(path, n)) for i, n in names.items()}, Cache(64), Cache(64))
+    files = Files({i: io.open(os.path.join(path, n)) for i, n in names.items()}, Cache(64), Cache(64))
     state = State()
     state.load(m, files)
     for n in range(m["log"], last_log + 1):
-        f = ReadFile(os.path.join(path, log_name(n)))
-        size, index = os.path.getsize(f.path), LogIndex()
+        f = io.open(os.path.join(path, log_name(n)))
+        size, index = f.length(), LogIndex()
         _, _, complete = state.replay_log(f, size, index)
         if not complete:
             raise CorruptedError(f"{log_name(n)} is damaged.")
-        make_index(path, n, index, size)
-    _index_old_logs(path, m["log"])
+        make_index(path, n, index, size, io)
+    _index_old_logs(path, m["log"], io)
     # 半分以上が使われていないファイルからは、残りを新しいファイルへ移す
     use = live_bytes(m)
-    sparse = {i for i, n in use.items() if n * 2 < os.path.getsize(os.path.join(path, names[i]))}
+    sparse = {i for i, n in use.items() if n * 2 < files[i].length()}
 
-    def move(b: list) -> list:
-        if len(b) == 8 and b[7]:
-            b = b[:7] + [[move(p) for p in b[7]]]
-        if b[0] not in sparse:
-            return b
-        return out.add(files[b[0]].read(b[1], b[2])) + b[4:]
-
+    # 自分自身を呼ぶ内側の関数にすると、参照が循環し、終わった後もファイルが開いたまま残る
+    move = functools.partial(_move, files, sparse, out)
     cols = []
     for c in state.cols.values():
         blocks = _compact_rows(c, out, full, move)
@@ -312,7 +322,7 @@ def compact(path: str, last_log: int, token: str, full: bool = False) -> Dict[st
     if fid not in used:
         remove(out.path)
     name = f"MANIFEST.{token}.tmp"
-    write_file(os.path.join(path, name), fmt.encode_manifest(new))
+    io.write_file(os.path.join(path, name), fmt.encode_manifest(new))
     sync_dir(path)
     point("compact_manifest")
     return {"manifest": name, "written": out.pos, "seconds": time.perf_counter() - t0}

@@ -15,6 +15,7 @@ import pytest
 
 from delta_trace_db import EnumQueryType, Permission
 
+import encoding
 from delta_trace_db_disk import DeltaTraceDiskDatabase, LocalServer, _files, _server
 from delta_trace_db_disk._server import Client, runtime_dir, socket_path
 
@@ -204,6 +205,7 @@ def test_permissions(call):
 
 
 # ---------------------------------------------------------------- プロセス
+@pytest.mark.skipif(encoding.ON, reason=encoding.PLAIN_ONLY)
 def test_commands_start_and_share_one_server(path):
     assert dtdb(path, "save", "notes", '[{"title":"a","n":0}]', "--why", "x") == {"commit": 1, "added": 1, "ids": [0]}
     out = []

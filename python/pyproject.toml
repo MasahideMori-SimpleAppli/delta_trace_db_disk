@@ -32,6 +32,9 @@ dtdb = "delta_trace_db_disk.__main__:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+delta_trace_db_disk = [".agents/skills/**/*"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests"]
 testpaths = ["tests/test_database.py", "tests/test_compat.py", "tests/test_format.py", "tests/test_extra.py", "tests/test_ai_features.py",

@@ -23,8 +23,9 @@ Android and iOS have not been tested. It does not work on the web.
 dart pub add delta_trace_db delta_trace_db_disk
 ```
 
-🤖 The [Agent Skill for Dart](https://github.com/MasahideMori-SimpleAppli/delta_trace_db/tree/main/skills/delta-trace-db-dart) is included in `delta_trace_db` and also covers this package.
-Add `delta_trace_db` to the direct dependencies of your project too, and run this to install it:
+🤖 The [Agent Skill for Dart](https://github.com/MasahideMori-SimpleAppli/delta_trace_db/tree/main/skills/delta-trace-db-dart) also covers this package.
+This package includes a small skill that points to it, so it also works if `delta_trace_db` is not in the direct dependencies.
+Run this in your project to install it:
 
 ```sh
 dart run skills@ get

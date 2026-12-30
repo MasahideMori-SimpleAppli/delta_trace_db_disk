@@ -24,8 +24,9 @@
 pip install delta-trace-db-disk
 ```
 
-🤖 [Python 用の Agent Skill](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_py/tree/main/delta_trace_db/.agents/skills/delta-trace-db-python)は `delta-trace-db` に同梱されています。このパッケージの使い方も含みます。
-`delta-trace-db` もプロジェクトの依存に直接加えてから、次のコマンドを実行すると導入できます。
+🤖 [Python 用の Agent Skill](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_py/tree/main/delta_trace_db/.agents/skills/delta-trace-db-python)には、このパッケージの使い方も入っています。
+このパッケージには、そのスキルの場所を案内する小さなスキルを同梱しているので、`delta-trace-db` を依存に直接加えていなくても使えます。
+プロジェクトで次のコマンドを実行すると導入できます。
 
 ```sh
 uvx library-skills --claude

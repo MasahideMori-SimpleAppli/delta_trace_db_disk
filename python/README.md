@@ -21,8 +21,9 @@ A disk-based database for servers that executes the same queries as
 pip install delta-trace-db-disk
 ```
 
-🤖 The [Agent Skill for Python](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_py/tree/main/delta_trace_db/.agents/skills/delta-trace-db-python) is included in `delta-trace-db` and also covers this package.
-Add `delta-trace-db` to the direct dependencies of your project too, and run this to install it:
+🤖 The [Agent Skill for Python](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_py/tree/main/delta_trace_db/.agents/skills/delta-trace-db-python) also covers this package.
+This package includes a small skill that points to it, so it also works if `delta-trace-db` is not in the direct dependencies.
+Run this in your project to install it:
 
 ```sh
 uvx library-skills --claude

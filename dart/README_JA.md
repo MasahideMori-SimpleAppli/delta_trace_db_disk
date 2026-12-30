@@ -26,8 +26,9 @@ flutter pub add delta_trace_db delta_trace_db_disk path_provider
 
 コマンドのプログラムでは、`dart pub add delta_trace_db delta_trace_db_disk` とします。
 
-🤖 [Dart 用の Agent Skill](https://github.com/MasahideMori-SimpleAppli/delta_trace_db/tree/main/skills/delta-trace-db-dart)は `delta_trace_db` に同梱されています。このパッケージの使い方も含みます。
-`delta_trace_db` もプロジェクトの依存に直接加えてから、次のコマンドを実行すると導入できます。
+🤖 [Dart 用の Agent Skill](https://github.com/MasahideMori-SimpleAppli/delta_trace_db/tree/main/skills/delta-trace-db-dart)には、このパッケージの使い方も入っています。
+このパッケージには、そのスキルの場所を案内する小さなスキルを同梱しているので、`delta_trace_db` を依存に直接加えていなくても使えます。
+プロジェクトで次のコマンドを実行すると導入できます。
 
 ```sh
 dart run skills@ get

@@ -9,6 +9,7 @@
 
 - `delta-trace-db`（Dart は `delta_trace_db`）0.11.4 に合わせました。機能は変わりません。
 - README に、Python版と Dart版の相互のリンクと、AI 向けのスキルの導入コマンドを加えました。
+- `delta_trace_db` のスキルを案内する、AI 向けの小さなスキル（Agent Skill）を、両方のパッケージに同梱しました。
 
 ## 0.11.3.post1（Python版）、0.11.3+1（Dart版）
 

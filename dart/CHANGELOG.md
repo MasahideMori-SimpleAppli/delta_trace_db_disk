@@ -1,6 +1,7 @@
 ## 0.11.4
 
 * Updated delta_trace_db to 0.11.4. The features and the file format have not changed.
+* Added a small Agent Skill that points to the skill of delta_trace_db, which has the instructions for this package.
 * Added a link to the Python version and the command to install the Agent Skill to the README.
 
 ## 0.11.3+1

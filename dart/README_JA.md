@@ -14,7 +14,7 @@ Flutter Desktop のアプリと、コマンドのプログラムで使うこと�
 ## 必要なもの
 
 - Dart 3.8.1 以上（Flutter 3.32 以上）。試験をしたのは Dart 3.14 と Flutter 3.50.4 です
-- `delta_trace_db` 0.11.3（試験をした版だけに対応します）
+- `delta_trace_db` 0.11.4（試験をした版だけに対応します）
 
 Windows、macOS、Linux で使えます。Web では使えません。Android と iOS では試していません。
 
@@ -26,8 +26,14 @@ flutter pub add delta_trace_db delta_trace_db_disk path_provider
 
 コマンドのプログラムでは、`dart pub add delta_trace_db delta_trace_db_disk` とします。
 
-🤖 [Dart 用の Agent Skill](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_docs/tree/main/skills/delta-trace-db-dart)を使うと、API を毎回説明しなくても、AI コーディングアシスタントが
-このパッケージと `delta_trace_db` のコードを正しく書けるようになります。
+🤖 [Dart 用の Agent Skill](https://github.com/MasahideMori-SimpleAppli/delta_trace_db/tree/main/skills/delta-trace-db-dart)は `delta_trace_db` に同梱されています。このパッケージの使い方も含みます。
+`delta_trace_db` もプロジェクトの依存に直接加えてから、次のコマンドを実行すると導入できます。
+
+```sh
+dart run skills@ get
+```
+
+API を毎回説明しなくても、AI コーディングアシスタントが両方のコードを正しく書けるようになります。
 
 ## 使い方
 

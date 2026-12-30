@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "delta-trace-db-disk"
-version = "0.11.3.post1"
+version = "0.11.4"
 description = "A disk-based database that executes the same queries as delta-trace-db."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Masahide Mori" }]
-dependencies = ["delta-trace-db>=0.11.3,<0.11.4"]
+dependencies = ["delta-trace-db>=0.11.4,<0.11.5"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",

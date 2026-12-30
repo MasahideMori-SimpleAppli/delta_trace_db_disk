@@ -15,11 +15,21 @@ A disk-based database for servers that executes the same queries as
   continue a database made by the other.  
   → https://pub.dev/packages/delta_trace_db_disk
 
-`delta-trace-db` 0.11.3 (only the tested version) and Python 3.12 or later are required. It works on Windows, macOS and Linux.
+`delta-trace-db` 0.11.4 (only the tested version) and Python 3.12 or later are required. It works on Windows, macOS and Linux.
 
 ```sh
 pip install delta-trace-db-disk
 ```
+
+🤖 The [Agent Skill for Python](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_py/tree/main/delta_trace_db/.agents/skills/delta-trace-db-python) is included in `delta-trace-db` and also covers this package.
+Add `delta-trace-db` to the direct dependencies of your project too, and run this to install it:
+
+```sh
+uvx library-skills --claude
+```
+
+`--claude` is for Claude Code. You can omit it for other assistants.
+With it, AI coding assistants can write code for both packages correctly without you explaining the API each time.
 
 ```python
 from delta_trace_db import *
@@ -40,9 +50,6 @@ with DeltaTraceDiskDatabase("/var/lib/myapp/db") as db:  # a directory, created 
 
 [example/server.py](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/blob/main/python/example/server.py) is a small server with FastAPI. It has permissions,
 daily backups and deletion of old history.
-
-🤖 With the [Agent Skill for Python](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_docs/tree/main/skills/delta-trace-db-python), AI coding assistants can write code for this package
-and `delta_trace_db` correctly without you explaining the API each time.
 
 ## History, undo and partial updates
 

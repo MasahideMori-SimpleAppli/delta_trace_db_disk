@@ -1,3 +1,8 @@
+## 0.11.4
+
+* Updated delta_trace_db to 0.11.4. The features and the file format have not changed.
+* Added a link to the Python version and the command to install the Agent Skill to the README.
+
 ## 0.11.3+1
 
 * Added `encode` and `decode` to `DeltaTraceDiskDatabase.open`. They convert all files, for example to encrypt them. An example with AES-GCM is in [encryption_example](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/blob/main/encryption_example/lib/aes_gcm.dart). The file format of databases without them does not change.

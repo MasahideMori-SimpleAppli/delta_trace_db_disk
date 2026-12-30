@@ -16,12 +16,21 @@ applications and command line tools.
   → https://pypi.org/project/delta-trace-db-disk/
 - No other database or native library is needed.
 
-Dart 3.8.1 or later and `delta_trace_db` 0.11.3 (only the tested version) are required. It works on Windows, macOS and Linux.
+Dart 3.8.1 or later and `delta_trace_db` 0.11.4 (only the tested version) are required. It works on Windows, macOS and Linux.
 Android and iOS have not been tested. It does not work on the web.
 
 ```sh
 dart pub add delta_trace_db delta_trace_db_disk
 ```
+
+🤖 The [Agent Skill for Dart](https://github.com/MasahideMori-SimpleAppli/delta_trace_db/tree/main/skills/delta-trace-db-dart) is included in `delta_trace_db` and also covers this package.
+Add `delta_trace_db` to the direct dependencies of your project too, and run this to install it:
+
+```sh
+dart run skills@ get
+```
+
+With it, AI coding assistants can write code for both packages correctly without you explaining the API each time.
 
 ```dart
 final dir = await getApplicationSupportDirectory(); // package:path_provider
@@ -40,9 +49,6 @@ With `Permission([...], denyRegex: true)`, queries with `FieldMatchesRegex` (als
 
 Use `DeltaTraceDiskDatabaseSync` in command line tools. See
 [flutter_example](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/tree/main/flutter_example) for an application.
-
-🤖 With the [Agent Skill for Dart](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_docs/tree/main/skills/delta-trace-db-dart), AI coding assistants can write code for this package
-and `delta_trace_db` correctly without you explaining the API each time.
 
 ## Encryption
 

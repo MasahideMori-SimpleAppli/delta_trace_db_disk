@@ -16,13 +16,23 @@
 ## 必要なもの
 
 - Python 3.12 以上。Windows、macOS、Linux で使えます。
-- `delta-trace-db` 0.11.3（試験をした版だけに対応します）
+- `delta-trace-db` 0.11.4（試験をした版だけに対応します）
 
 ## 使い方
 
 ```sh
 pip install delta-trace-db-disk
 ```
+
+🤖 [Python 用の Agent Skill](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_py/tree/main/delta_trace_db/.agents/skills/delta-trace-db-python)は `delta-trace-db` に同梱されています。このパッケージの使い方も含みます。
+`delta-trace-db` もプロジェクトの依存に直接加えてから、次のコマンドを実行すると導入できます。
+
+```sh
+uvx library-skills --claude
+```
+
+`--claude` は Claude Code 用です。ほかのアシスタントでは外せます。
+API を毎回説明しなくても、AI コーディングアシスタントが両方のコードを正しく書けるようになります。
 
 ```python
 from delta_trace_db import *
@@ -42,9 +52,6 @@ return result.to_dict()
 
 [example/server.py](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_disk/blob/main/python/example/server.py) は、FastAPI を使った小さなサーバーの見本です。権限の指定、
 毎日のバックアップ、古い履歴の削除が入っています。
-
-🤖 [Python 用の Agent Skill](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_docs/tree/main/skills/delta-trace-db-python)を使うと、API を毎回説明しなくても、AI コーディングアシスタントが
-このパッケージと `delta_trace_db` のコードを正しく書けるようになります。
 
 ### インメモリ版からの移行
 

@@ -550,129 +550,145 @@ void main() {
     expect(h3.isSuccess, true);
     expect(jsonEncode(h3.toDict()), isNot(contains("secret")));
     // 5) UndoQuery.fromDict で空の cause を受け付ける
-    expect(UndoQuery.fromDict({"commitId": 1, "cause": <String, dynamic>{}}).cause, isNull);
+    expect(
+      UndoQuery.fromDict({"commitId": 1, "cause": <String, dynamic>{}}).cause,
+      isNull,
+    );
   });
 
-  test("history tracker multi-op transactions and patch returnData isolation", () {
-    // 1) 未存在コレクションに add(不一致) + update(一致) を1トランザクションで実行
-    db.executeTransactionQuery(
-      TransactionQuery(
-        queries: [
-          RawQueryBuilder.add(
-            target: "orders",
-            rawAddData: [
-              {"id": 1, "status": "draft"},
-            ],
-          ).build(),
-          RawQueryBuilder.update(
-            target: "orders",
-            queryNode: FieldEquals("id", 1),
-            overrideData: {"status": "paid"},
-          ).build(),
-        ],
-      ),
-    );
-    final r1 = db.searchHistory(
-      HistoryQuery(
-        target: "orders",
-        itemNode: FieldEquals("status", "paid"),
-        withChanges: true,
-      ),
-    );
-    expect(r1.isSuccess, true);
-    expect(r1.commits.length, 1);
-    expect(r1.commits[0]["changes"][0]["before"], isNull);
-    expect(r1.commits[0]["changes"][0]["after"]["status"], "paid");
-    // 2) 大要素の patch(一致) + delete
-    add(db, [
-      {"id": 10, "status": "draft", "pad": "x" * 5000},
-    ], target: "big");
-    db.executeTransactionQuery(
-      TransactionQuery(
-        queries: [
-          RawQueryBuilder.patch(
-            target: "big",
-            queryNode: FieldEquals("id", 10),
-            updates: [
-              FieldUpdate(EnumFieldUpdateType.set_, "status", value: "paid"),
-            ],
-          ).build(),
-          RawQueryBuilder.delete(
-            target: "big",
-            queryNode: FieldEquals("id", 10),
-          ).build(),
-        ],
-      ),
-    );
-    final r2 = db.searchHistory(
-      HistoryQuery(
-        target: "big",
-        itemNode: FieldEquals("status", "paid"),
-        withChanges: true,
-      ),
-    );
-    expect(r2.isSuccess, true);
-    expect(r2.commits.length, 1);
-    expect(r2.commits[0]["changes"][0]["after"], isNull);
-    // 3) 大要素への2回 patch で二重適用されない
-    add(db, [
-      {"id": 20, "status": "draft", "tags": ["a"], "pad": "y" * 5000},
-    ], target: "big2");
-    db.executeTransactionQuery(
-      TransactionQuery(
-        queries: [
-          RawQueryBuilder.patch(
-            target: "big2",
-            queryNode: FieldEquals("id", 20),
-            updates: [
-              FieldUpdate(EnumFieldUpdateType.set_, "status", value: "paid"),
-            ],
-          ).build(),
-          RawQueryBuilder.patch(
-            target: "big2",
-            queryNode: FieldEquals("id", 20),
-            updates: [
-              FieldUpdate(EnumFieldUpdateType.append_, "tags", values: ["b"]),
-            ],
-          ).build(),
-        ],
-      ),
-    );
-    final r3 = db.searchHistory(
-      HistoryQuery(
-        target: "big2",
-        itemNode: FieldEquals("status", "paid"),
-        withChanges: true,
-      ),
-    );
-    expect(r3.isSuccess, true);
-    expect(r3.commits[0]["changes"][0]["after"]["tags"], ["a", "b"]);
-    // 4) patch(returnData: true) の戻り値を変更しても複製先キャッシュが壊れない
-    add(db, [
-      {"id": 1, "nested": {"x": 1}, "v": 0, "pad": "a" * 5000},
-    ], target: "pa");
-    db.executeQuery(
-      RawQueryBuilder.patch(
-        target: "pa",
-        queryNode: FieldEquals("id", 1),
-        updates: [FieldUpdate(EnumFieldUpdateType.set_, "v", value: 1)],
-      ).build(),
-    );
-    db.executeQuery(
-      RawQueryBuilder.copyCollection(target: "pa", copyTo: "pb").build(),
-    );
-    final pr = db.executeQuery(
-      RawQueryBuilder.patch(
-        target: "pa",
-        queryNode: FieldEquals("id", 1),
-        updates: [
-          FieldUpdate(EnumFieldUpdateType.set_, "pad", value: "b" * 5000),
-        ],
-        returnData: true,
-      ).build(),
-    );
-    expect(pr.isSuccess, true);
-    (pr.result[0]["nested"] as Map)["x"] = 999;
-    expect(db.collectionToDict("pb")!["data"][0]["nested"]["x"], 1);
-  });
+  test(
+    "history tracker multi-op transactions and patch returnData isolation",
+    () {
+      // 1) 未存在コレクションに add(不一致) + update(一致) を1トランザクションで実行
+      db.executeTransactionQuery(
+        TransactionQuery(
+          queries: [
+            RawQueryBuilder.add(
+              target: "orders",
+              rawAddData: [
+                {"id": 1, "status": "draft"},
+              ],
+            ).build(),
+            RawQueryBuilder.update(
+              target: "orders",
+              queryNode: FieldEquals("id", 1),
+              overrideData: {"status": "paid"},
+            ).build(),
+          ],
+        ),
+      );
+      final r1 = db.searchHistory(
+        HistoryQuery(
+          target: "orders",
+          itemNode: FieldEquals("status", "paid"),
+          withChanges: true,
+        ),
+      );
+      expect(r1.isSuccess, true);
+      expect(r1.commits.length, 1);
+      expect(r1.commits[0]["changes"][0]["before"], isNull);
+      expect(r1.commits[0]["changes"][0]["after"]["status"], "paid");
+      // 2) 大要素の patch(一致) + delete
+      add(db, [
+        {"id": 10, "status": "draft", "pad": "x" * 5000},
+      ], target: "big");
+      db.executeTransactionQuery(
+        TransactionQuery(
+          queries: [
+            RawQueryBuilder.patch(
+              target: "big",
+              queryNode: FieldEquals("id", 10),
+              updates: [
+                FieldUpdate(EnumFieldUpdateType.set_, "status", value: "paid"),
+              ],
+            ).build(),
+            RawQueryBuilder.delete(
+              target: "big",
+              queryNode: FieldEquals("id", 10),
+            ).build(),
+          ],
+        ),
+      );
+      final r2 = db.searchHistory(
+        HistoryQuery(
+          target: "big",
+          itemNode: FieldEquals("status", "paid"),
+          withChanges: true,
+        ),
+      );
+      expect(r2.isSuccess, true);
+      expect(r2.commits.length, 1);
+      expect(r2.commits[0]["changes"][0]["after"], isNull);
+      // 3) 大要素への2回 patch で二重適用されない
+      add(db, [
+        {
+          "id": 20,
+          "status": "draft",
+          "tags": ["a"],
+          "pad": "y" * 5000,
+        },
+      ], target: "big2");
+      db.executeTransactionQuery(
+        TransactionQuery(
+          queries: [
+            RawQueryBuilder.patch(
+              target: "big2",
+              queryNode: FieldEquals("id", 20),
+              updates: [
+                FieldUpdate(EnumFieldUpdateType.set_, "status", value: "paid"),
+              ],
+            ).build(),
+            RawQueryBuilder.patch(
+              target: "big2",
+              queryNode: FieldEquals("id", 20),
+              updates: [
+                FieldUpdate(EnumFieldUpdateType.append_, "tags", values: ["b"]),
+              ],
+            ).build(),
+          ],
+        ),
+      );
+      final r3 = db.searchHistory(
+        HistoryQuery(
+          target: "big2",
+          itemNode: FieldEquals("status", "paid"),
+          withChanges: true,
+        ),
+      );
+      expect(r3.isSuccess, true);
+      expect(r3.commits[0]["changes"][0]["after"]["tags"], ["a", "b"]);
+      // 4) patch(returnData: true) の戻り値を変更しても複製先キャッシュが壊れない
+      add(db, [
+        {
+          "id": 1,
+          "nested": {"x": 1},
+          "v": 0,
+          "pad": "a" * 5000,
+        },
+      ], target: "pa");
+      db.executeQuery(
+        RawQueryBuilder.patch(
+          target: "pa",
+          queryNode: FieldEquals("id", 1),
+          updates: [FieldUpdate(EnumFieldUpdateType.set_, "v", value: 1)],
+        ).build(),
+      );
+      db.executeQuery(
+        RawQueryBuilder.copyCollection(target: "pa", copyTo: "pb").build(),
+      );
+      final pr = db.executeQuery(
+        RawQueryBuilder.patch(
+          target: "pa",
+          queryNode: FieldEquals("id", 1),
+          updates: [
+            FieldUpdate(EnumFieldUpdateType.set_, "pad", value: "b" * 5000),
+          ],
+          returnData: true,
+        ).build(),
+      );
+      expect(pr.isSuccess, true);
+      (pr.result[0]["nested"] as Map)["x"] = 999;
+      expect(db.collectionToDict("pb")!["data"][0]["nested"]["x"], 1);
+    },
+  );
 }

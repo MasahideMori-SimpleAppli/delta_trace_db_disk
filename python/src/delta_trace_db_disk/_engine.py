@@ -703,14 +703,7 @@ class Engine:
             raise FileExistsError(f"The directory is not empty: {dest}")
         with self._admin:  # コピーの間、ファイルの切り替えと削除を待たせる
             last, size, latest = self._position()
-            try:
-                sps = self.savepoints()
-            except (CorruptedError, DecodeError, OSError) as e:
-                bad.append(str(e))
-                return bad
-            if not sps:
-                bad.append("Savepoint is missing.")
-                return bad
+            sps = self.savepoints()
             if commit is None and time_ is None:
                 commit, stop = latest, None
             else:
@@ -829,7 +822,7 @@ class Engine:
             current = set(m["files"].values())
             data = sum(v for n, v in sizes.items() if n in current)
             active = sum(v for n, v in sizes.items()
-                         if len(n) == 16 and n.startswith("log-") and n.endswith(".dtl") and n[4:12].isdigit()
+                         if len(n) == 16 and n.startswith("log-") and n.endswith(".dtl") and n[4:12].isascii() and n[4:12].isdigit()
                          and int(n[4:12]) >= m["log"])
             total = sum(sizes.values())
             return {"commit_id": self.state.commit_id, "total_bytes": total, "data_bytes": data, "live_bytes": live,

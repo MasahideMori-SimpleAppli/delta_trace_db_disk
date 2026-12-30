@@ -487,7 +487,9 @@ class Block {
   /// 1行だけを、位置の表を使って読む。
   Map<String, dynamic> row(int i, [Set<String>? fields]) {
     Uint8List cell(dynamic p) {
-      final int idxOff = p[1][0] as int, dataOff = p[0][0] as int, dataLen = p[0][1] as int;
+      final int idxOff = p[1][0] as int,
+          dataOff = p[0][0] as int,
+          dataLen = p[0][1] as int;
       final int pos = base + idxOff + 4 * i;
       if (idxOff < 0 || pos + 8 > end) {
         throw CorruptedException("A block is damaged: ${f.path} at $base");
@@ -497,7 +499,10 @@ class Block {
         throw CorruptedException("A block is damaged: ${f.path} at $base");
       }
       final int a = u32(t, 0), b = u32(t, 4);
-      if (b <= a || dataOff < 0 || b - 1 > dataLen || base + dataOff + b - 1 > end) {
+      if (b <= a ||
+          dataOff < 0 ||
+          b - 1 > dataLen ||
+          base + dataOff + b - 1 > end) {
         throw CorruptedException("A block is damaged: ${f.path} at $base");
       }
       return f.read(base + dataOff + a, b - a - 1);

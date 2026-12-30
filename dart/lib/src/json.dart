@@ -98,7 +98,7 @@ class JsonWriter {
     length = at;
   }
 
-  static const int _maxDepth = 128;
+  static const int _maxDepth = 1000;
 
   void value(Object? v, [int depth = 0]) {
     if (depth > _maxDepth) {

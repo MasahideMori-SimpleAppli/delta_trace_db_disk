@@ -18,6 +18,9 @@
 - `patch` に `return_data=True`（Dart は `returnData: true`）を指定したとき、返した要素の入れ子の値を書き換えると、複製した別コレクションのキャッシュにも影響することがある不具合を直しました。
 - Python版: 複数のスレッドから同時に使うときの競合（`execute_dry_run` と `patch` によるキャッシュの破壊、ログの目次の共有、ログ切り替え直後の履歴検索、リスナーの登録・解除、`LocalServer` の `query` ツールでの書き込み排他）と、`.dtt` のファイルハンドル・辞書の後始末の漏れを直しました。
 - Dart版: 非同期版の `close()` が、直前に頼んだ `createSavepoint` や `purgeHistory` を途中で止めてしまう不具合と、`Isolate.spawn` 失敗時のポートの閉じ忘れ、`merge` での I/O 例外の握りつぶし、`formatTime` の年の範囲確認、空の `cause` を含む `UndoQuery.fromDict` の扱いを直しました。
+- Dart版: `HistoryQuery` の `limit` に極端に大きな値を指定するとエラーになる不具合と、中身の壊れたログの目次を2回目に調べたときに、
+  エラーではなく「履歴なし」になる不具合を直しました。
+- 複数のコレクションを変えた確定を取り消すと、取り消しの `cause` がその全てのコレクションの履歴に出ることを、説明と Agent Skill に書きました。
 
 ## 0.11.4.post2（Python版）、0.11.4+2（Dart版）
 

@@ -414,9 +414,13 @@ void main() {
         {"id": -1, "v": "x" * 200},
       ]),
     );
-    final sp = db.createSavepoint();
+    final results = Future.wait<void>([
+      db.compact(),
+      db.createSavepoint(),
+      db.purgeHistory(),
+    ]);
     await db.close();
-    expect(await sp, 1);
+    await results; // どれも中止されない
   });
 }
 

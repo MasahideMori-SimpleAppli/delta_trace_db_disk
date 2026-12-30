@@ -693,7 +693,7 @@ void main() {
     expect(db.stats()["commit_id"], 1);
     // 3) 深い入れ子の JSON は StackOverflowError ではなく ArgumentError
     Map<String, dynamic> deep = {};
-    for (int i = 0; i < 200; i++) {
+    for (int i = 0; i < 2000; i++) {
       deep = {"a": deep};
     }
     expect(() => format.encodeJson(deep), throwsArgumentError);
@@ -702,6 +702,75 @@ void main() {
       () => db.searchHistory(HistoryQuery(until: DateTime.utc(10000, 1, 1))),
       throwsArgumentError,
     );
+    db.close();
+  });
+
+  test("damaged log index, huge limit and deeply nested conditions", () {
+    final String path = "${temp()}/db";
+    var db = DeltaTraceDiskDatabaseSync(path, autoCompact: false);
+    add(db, [
+      {"k": 1},
+    ]);
+    db.compact();
+    // 巨大な limit でも、limit なしと同じ結果になる
+    for (final node in [null, FieldEquals("k", 1)]) {
+      final r = db.searchHistory(
+        HistoryQuery(target: "c", itemNode: node, limit: 0x7fffffffffffffff),
+      );
+      expect((r.isSuccess, r.commits.length, r.hasMore), (true, 1, false));
+    }
+    // 深い入れ子の条件でも、変更のクエリを実行できる
+    QueryNode deep = FieldEquals("k", 1);
+    for (int i = 0; i < 100; i++) {
+      deep = AndNode([deep]);
+    }
+    expect(
+      db
+          .executeQuery(
+            RawQueryBuilder.update(
+              target: "c",
+              queryNode: deep,
+              overrideData: {"k": 2},
+              returnData: false,
+              mustAffectAtLeastOne: true,
+            ).build(),
+          )
+          .isSuccess,
+      true,
+    );
+    db.close();
+    // 目次の中身が壊れていれば、何度調べても例外になる（2回目から「履歴なし」にしない）
+    final f = File("$path/log-00000001.dtx");
+    final Uint8List b = f.readAsBytesSync();
+    final int n = format.u32(b, 12);
+    final Map<String, dynamic> h = format.decodeJson(
+      Uint8List.sublistView(b, 16, 16 + n),
+    );
+    h["names"]["c"][1] += 1;
+    final Uint8List head = format.encodeJson(h);
+    final Uint8List body = format.concat([
+      head,
+      Uint8List.sublistView(b, 16 + n),
+    ]);
+    f.writeAsBytesSync(
+      format.concat([
+        Uint8List.sublistView(b, 0, 8),
+        format.u32Bytes([
+          crc32(body, crc32(format.u32Bytes([head.length]))),
+          head.length,
+        ]),
+        body,
+      ]),
+    );
+    db = DeltaTraceDiskDatabaseSync(path, autoCompact: false);
+    for (int i = 0; i < 2; i++) {
+      expect(
+        () => db.searchHistory(
+          HistoryQuery(target: "c", itemNode: FieldEquals("k", 2)),
+        ),
+        throwsA(isA<CorruptedException>()),
+      );
+    }
     db.close();
   });
 

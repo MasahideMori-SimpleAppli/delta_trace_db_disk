@@ -691,7 +691,12 @@ class _ItemTracker {
                 rows[s] = copy;
               }
             } else if (tops == null || e.any((x) => tops!.contains(x[0][0]))) {
-              final Item? d = _after(info, name, s, idx); // 変わった所だけでは、条件に合うかどうかが分からない
+              final Item? d = _after(
+                info,
+                name,
+                s,
+                idx,
+              ); // 変わった所だけでは、条件に合うかどうかが分からない
               if (d != null && node.evaluate(d)) {
                 touch(name, s, _unknown);
                 rows[s] = d;
@@ -928,7 +933,9 @@ HistoryResult _search(
   final _ItemTracker? tracker = q.itemNode == null
       ? null
       : _ItemTracker(q, names, past);
-  final int? want = q.limit == null ? null : q.limit! + 1;
+  final int? want = q.limit == null
+      ? null
+      : math.min(q.limit!, past.latest) + 1;
   final bool byText = q.text != null && q.text!.isNotEmpty;
   final List<Target> words = [
     if (byText)

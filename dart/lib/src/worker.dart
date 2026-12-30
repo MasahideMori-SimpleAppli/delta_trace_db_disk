@@ -336,10 +336,7 @@ class Worker {
   }
 
   /// 前の整理や削除が終わってから行う。
-  Future<T> _exclusive<T>(
-    Future<T> Function() run, {
-    bool background = false,
-  }) {
+  Future<T> _exclusive<T>(Future<T> Function() run, {bool background = false}) {
     if (_closing) {
       return Future.error(DiskDatabaseException("The database is closed."));
     }

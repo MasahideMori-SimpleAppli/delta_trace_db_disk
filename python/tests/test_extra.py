@@ -757,6 +757,7 @@ def test_crafted_dtx_and_query_edge_cases(tmp_path):
         assert r.is_success and len(r.commits) == 1
         # 2) DB フォルダ内に無関係な log-*.dtl があっても compact / stats が落ちない
         (tmp_path / "db" / "log-bad.dtl").write_bytes(b"")
+        (tmp_path / "db" / "log-0000000².dtl").write_bytes(b"")
         db.compact()
         assert db.stats()["commit_id"] == 1
         # 3) 巨大な limit でも OverflowError にならない
@@ -768,3 +769,17 @@ def test_crafted_dtx_and_query_edge_cases(tmp_path):
     with pytest.raises(ValueError):
         HistoryQuery(max_changes=None)
 
+
+def test_copy_with_damaged_or_missing_savepoint(tmp_path):
+    from delta_trace_db_disk import CorruptedError
+    with DeltaTraceDiskDatabase(tmp_path / "db", compaction="manual") as db:
+        add(db, {"k": 1}, target="c")
+        sp = tmp_path / "db" / "savepoint-0.dts"
+        sp.write_bytes(b"broken")
+        with pytest.raises(CorruptedError):
+            db.backup(tmp_path / "b1")
+        with pytest.raises(CorruptedError):
+            db.restore_to(tmp_path / "r1", commit_id=1)
+        sp.unlink()
+        with pytest.raises(CorruptedError):
+            db.restore_to(tmp_path / "r2", commit_id=1)

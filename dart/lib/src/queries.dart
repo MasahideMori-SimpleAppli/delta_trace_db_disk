@@ -225,11 +225,16 @@ class HistoryResult extends QueryExecutionResult {
 /// (or an added or deleted item) was changed again by a later commit, the query
 /// fails, nothing is changed, and the result has the conflicts.
 /// The result is an UndoResult.
+/// If the commit changed two or more collections, the cause of the undo is shown
+/// in the history of each of them, also to users who are only permitted to read
+/// one. Do not write confidential information of a collection in it.
 ///
 /// (ja) 1回の確定による変更だけを元に戻します。他の変更はそのまま残ります。これも新しい確定に
 /// なるので、取り消しの取り消しもできます。後の確定が、同じ要素の同じ項目（追加や削除をした要素なら、
 /// その要素）を変えていた場合は失敗し、何も変えずに、重なった変更を結果に入れます。
 /// 結果は UndoResult です。
+/// 複数のコレクションを変えた確定を取り消すと、取り消しの cause は、その全てのコレクションの履歴に
+/// 出ます。一部のコレクションの権限しかない人にも見えるので、特定のコレクションの機密は書かないでください。
 class UndoQuery extends CloneableFile {
   static const String className = "UndoQuery";
   static const String version = "1";

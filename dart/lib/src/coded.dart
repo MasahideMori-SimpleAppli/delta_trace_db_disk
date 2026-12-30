@@ -273,7 +273,10 @@ class CodedFile extends LogFile {
         if (i > 0 && i + _head > b.length) break; // 続きを読む
         final h = _headAt(b, i);
         final int at = pos + i + _head;
-        if (h == null || h.$1 != _size || _size > (1 << 62) - h.$2 || at + h.$3 > total) {
+        if (h == null ||
+            h.$1 != _size ||
+            _size > (1 << 62) - h.$2 ||
+            at + h.$3 > total) {
           _skip(pos + i, total);
           break;
         }
@@ -293,7 +296,10 @@ class CodedFile extends LogFile {
         if (b[i] != 0x44) continue;
         final h = _headAt(b, i);
         final int at = start + i + _head;
-        if (h == null || h.$1 <= _size || h.$1 > (1 << 62) - h.$2 || at + h.$3 > total) {
+        if (h == null ||
+            h.$1 <= _size ||
+            h.$1 > (1 << 62) - h.$2 ||
+            at + h.$3 > total) {
           continue;
         }
         _add(h.$1 - _size, 0, 0);

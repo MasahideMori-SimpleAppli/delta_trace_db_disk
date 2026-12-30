@@ -229,14 +229,8 @@ class Compactor {
   Iterable<void> _indexOldLogs(int first) sync* {
     int left = _oldLogs;
     final Set<String> names = {...namesIn(args.path)};
-    final logs = [
-      for (final n in names)
-        if (n.length == 16 &&
-            n.startsWith("log-") &&
-            n.endsWith(".dtl") &&
-            int.tryParse(n.substring(4, 12)) != null)
-          int.parse(n.substring(4, 12)),
-    ]..sort((a, b) => b.compareTo(a));
+    final logs = [for (final n in names) ?logNumber(n)]
+      ..sort((a, b) => b.compareTo(a));
     for (final n in logs) {
       if (n >= first || names.contains(indexName(n))) continue;
       final f = args.io.open(_p(logName(n)));

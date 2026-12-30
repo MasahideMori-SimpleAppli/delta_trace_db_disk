@@ -56,7 +56,12 @@ class Signs {
     int pos = b.length >= 8 && indexOf(b, _magic) == 0 ? 8 : 0;
     while (pos > 0 && pos + _head <= b.length) {
       final int off = u64(b, pos), n = u32(b, pos + 8);
-      if (n == 0 || n > _maxMark || n & (n - 1) != 0 || pos + _head + n > b.length) break;
+      if (n == 0 ||
+          n > _maxMark ||
+          n & (n - 1) != 0 ||
+          pos + _head + n > b.length) {
+        break;
+      }
       final mark = Uint8List.sublistView(b, pos + _head, pos + _head + n);
       final int crc = crc32(
         mark,

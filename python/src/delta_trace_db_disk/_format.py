@@ -217,7 +217,7 @@ def decode_manifest(b: bytes) -> Dict[str, Any]:
             or not isinstance(files, dict) \
             or ("cols" in m and not isinstance(m["cols"], list)) \
             or ("indexes" in m and not isinstance(m["indexes"], dict)) \
-            or any(not isinstance(k, str) or not k.isdigit() for k in files) \
+            or any(not isinstance(k, str) or not (k.isascii() and k.isdigit()) for k in files) \
             or any(type(n) is not str or not _data_name.fullmatch(n) for n in files.values()):
         raise CorruptedError("MANIFEST is damaged.")
     return m

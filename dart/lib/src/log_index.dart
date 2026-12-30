@@ -27,6 +27,12 @@ const Map<String, int> _kinds = {
   "edit": kEdit,
 };
 
+final RegExp _logName = RegExp(r"^log-[0-9]{8}\.dtl$");
+
+/// ログのファイル名なら、その番号を返す。
+int? logNumber(String name) =>
+    _logName.hasMatch(name) ? int.parse(name.substring(4, 12)) : null;
+
 String logName(int n) => "log-${n.toString().padLeft(8, "0")}.dtl";
 String indexName(int n) => "log-${n.toString().padLeft(8, "0")}.dtx";
 
@@ -313,7 +319,10 @@ class LogIndex {
         if (off < 0 || len < 0 || from + len > body.length) {
           throw const FormatException("Index range is out of bounds.");
         }
-        return _decompress(Uint8List.sublistView(body, from, from + len), limit);
+        return _decompress(
+          Uint8List.sublistView(body, from, from + len),
+          limit,
+        );
       }
 
       final Uint8List fb = cut(h["frames"]), sb = cut(h["starts"]);
@@ -332,7 +341,10 @@ class LogIndex {
       (h["names"] as Map<String, dynamic>).forEach((name, v) {
         x._packed[name] = () {
           try {
-            if (v is! List || v.length != 3 || v[1] is! int || (v[1] as int) < 0) {
+            if (v is! List ||
+                v.length != 3 ||
+                v[1] is! int ||
+                (v[1] as int) < 0) {
               throw const FormatException("Index entry is invalid.");
             }
             final Uint8List c = cut(v[0]);
@@ -370,8 +382,11 @@ class LogIndex {
 
   /// （番号、操作の順）に並んだ変更。
   Touches? touches(String name) {
-    final make = _packed.remove(name);
-    if (make != null) _names[name] = make();
+    final make = _packed[name];
+    if (make != null) {
+      _names[name] = make(); // 壊れていれば、次に呼ばれたときも例外にする
+      _packed.remove(name);
+    }
     return _names[name]?..sort();
   }
 

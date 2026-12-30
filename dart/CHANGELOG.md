@@ -4,6 +4,8 @@
 * Hardened reading of crafted database files (bounded zlib decompression for `.dtx` log indexes, bounds checks on `MANIFEST`, log frames, blocks, and encoded headers, and handling of unexpected `log-*` filenames) and added a JSON nesting depth limit to prevent crashes and out-of-memory errors.
 * Fixed `searchHistory` (`itemNode`) crashes and double-applied edits on multi-operation transactions (creating and updating in one transaction, or patching and deleting/patching a large item in one transaction), and fixed `patch(returnData: true)` sharing nested objects with cached copied collections.
 * Fixed `DeltaTraceDiskDatabase.close()` canceling earlier queued maintenance operations (`createSavepoint`, `purgeHistory`, `compact`), fixed a `ReceivePort` leak if compaction isolate spawning fails, preserved `IOException` and `OutOfMemoryError` in `merge`, validated the year range in `formatTime`, and aligned `UndoQuery.fromDict` with an empty `cause` map.
+* Fixed an error of `searchHistory` with an extremely large `limit`, and fixed a damaged log index being treated as an empty history from the second read.
+* Documented, also in the Agent Skill, that the `cause` of an `UndoQuery` is shown in the history of every collection that the undone commit changed.
 
 ## 0.11.4+2
 

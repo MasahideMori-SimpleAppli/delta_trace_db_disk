@@ -737,11 +737,8 @@ class Engine {
     sizes.forEach((n, v) {
       total += v;
       if (now.contains(n)) data += v;
-      if (n.length == 16 &&
-          n.startsWith("log-") &&
-          n.endsWith(".dtl") &&
-          int.tryParse(n.substring(4, 12)) != null &&
-          int.parse(n.substring(4, 12)) >= (manifest["log"] as int)) {
+      final int? log = logNumber(n);
+      if (log != null && log >= (manifest["log"] as int)) {
         active += v;
       }
     });

@@ -579,11 +579,7 @@ class Core {
         errorMessage: "Operation not permitted.",
       );
     }
-    final r = h.search(
-      e,
-      q,
-      onlyTarget: permissions != null ? q.target : null,
-    );
+    final r = h.search(e, q, onlyTarget: permissions != null ? q.target : null);
     if (permissions != null) {
       bool can(String n) => _maySearch(permissions, n, null);
       // 1回の確定が、他のコレクションも変えていることがある

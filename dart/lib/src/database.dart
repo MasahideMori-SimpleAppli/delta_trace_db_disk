@@ -104,11 +104,14 @@ class DeltaTraceDiskDatabase {
       File("$path${Platform.pathSeparator}MANIFEST").existsSync();
 
   /// (en) Closes the database after the queries that have already been called.
-  /// A running compaction is stopped, and is done again later. The changes are
-  /// not lost even if the process ends without calling this.
+  /// A running automatic compaction is stopped, and is done again later.
+  /// Operations that have already been requested, such as [compact] and
+  /// [purgeHistory], are finished first. The changes are not lost even if
+  /// the process ends without calling this.
   ///
   /// (ja) 既に呼び出したクエリが終わってから、データベースを閉じます。
-  /// 実行中の整理は中止され、後でやり直されます。
+  /// 実行中の自動の整理は中止され、後でやり直されます。
+  /// [compact] や [purgeHistory] など、既に頼んだ処理は、終わるまで待ちます。
   /// これを呼ばずにプロセスが終わっても、保存済みの変更は失われません。
   Future<void> close() => _client.close();
 

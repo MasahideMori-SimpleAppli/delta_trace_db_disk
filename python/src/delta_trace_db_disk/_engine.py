@@ -36,8 +36,6 @@ LOG_INDEXES = 200  # メモリに持つ、ログの目次の数
 UNSYNCED_SECONDS = 1.0  # sync=False でも、これより長くは書き切りを先延ばしにしない
 _NAMES = re.compile(r"(MANIFEST|LOCK|log-\d{8}\.dt[lx]|data-\d{8}-[0-9a-f]+\.dt[ct]|savepoint-\d+\.dts)$")
 _TEMP = re.compile(r"(MANIFEST\.[0-9a-f]+\.tmp|.*\.dtc\.tmp|.*\.dts\.tmp|.*\.dtx\.tmp)$")
-# 大文字と小文字を区別しないフォルダでは、違う書き方の名前でも同じファイルになる
-_OWN = re.compile(f"{_NAMES.pattern}|{_TEMP.pattern}", re.IGNORECASE)
 _WORKER = ("import sys,json;a=json.loads(sys.stdin.readline());sys.path[:]=a.pop('sys_path');"
            "from delta_trace_db_disk._compact import main;main(a)")
 
@@ -47,9 +45,9 @@ def savepoint_name(commit: int) -> str:
 
 
 def _refuse_links(path: str) -> None:
-    """使うファイルがシンボリックリンクなら、エラーにする。細工されたリンクから、フォルダの外のファイルに書かないため。"""
+    """中にシンボリックリンクがあれば、名前によらずエラーにする。細工されたリンクから、フォルダの外のファイルに書かないため。"""
     for n in os.listdir(path):
-        if _OWN.match(n) and os.path.islink(os.path.join(path, n)):
+        if os.path.islink(os.path.join(path, n)):
             raise DiskDatabaseError(f"{n} must not be a symbolic link.")
 
 

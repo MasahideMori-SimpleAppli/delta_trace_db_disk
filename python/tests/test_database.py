@@ -796,9 +796,10 @@ def test_newer_format_is_refused(path):
 
 @pytest.mark.parametrize("change", [
     {"files": {"1": "../data-00000001-0a.dtc"}}, {"files": {"1": "/data-00000001-0a.dtc"}},
-    {"files": {"1": "data-00000001-0a.dtc\n"}}, {"files": {"1": 1}}, {"commit": "x/../../evil"}])
+    {"files": {"1": "data-00000001-0a.dtc\n"}}, {"files": {"1": 1}}, {"commit": "x/../../evil"},
+    {"log": 100000000}, {"log": -1}, {"log": "1"}, {"next_file": 100000000}, {"next_file": 0}])
 def test_names_outside_the_directory_are_refused(change):
-    m = {"format": 1, "commit": 0, "files": {"1": "data-00000001-0a.dtc"}}
+    m = {"format": 1, "commit": 0, "log": 1, "next_file": 2, "files": {"1": "data-00000001-0a.dtc"}}
     assert _format.decode_manifest(_format.encode_manifest(m)) == m
     with pytest.raises(CorruptedError):
         _format.decode_manifest(_format.encode_manifest({**m, **change}))
@@ -808,7 +809,8 @@ def test_names_outside_the_directory_are_refused(change):
 def test_symbolic_links_are_refused(path, tmp_path):
     victim = tmp_path / "victim"
     for name in ("LOCK", "MANIFEST", "manifest.0.tmp", "MANIFEST.0.tmp",
-                 "savepoint-0.dts", "log-00000001.dtl", "data-00000001-0a.dtt"):
+                 "savepoint-0.dts", "log-00000001.dtl", "data-00000001-0a.dtt",
+                 "log-100000000.dtl", "other"):
         os.makedirs(path)
         os.symlink("../victim", os.path.join(path, name))
         with pytest.raises(DiskDatabaseError, match="symbolic link"):

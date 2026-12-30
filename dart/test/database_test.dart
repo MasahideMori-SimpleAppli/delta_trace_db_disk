@@ -618,10 +618,13 @@ void main() {
   });
 
   test("names outside the directory are refused", () {
-    Uint8List manifest(dynamic name) => format.encodeManifest({
-      "format": 1,
-      "files": {"1": name},
-    });
+    Uint8List manifest(dynamic name, {dynamic log = 1, dynamic next = 2}) =>
+        format.encodeManifest({
+          "format": 1,
+          "log": log,
+          "next_file": next,
+          "files": {"1": name},
+        });
     format.decodeManifest(manifest("data-00000001-0a.dtc"));
     for (final name in [
       "../data-00000001-0a.dtc",
@@ -631,6 +634,16 @@ void main() {
     ]) {
       expect(
         () => format.decodeManifest(manifest(name)),
+        throwsA(isA<CorruptedException>()),
+      );
+    }
+    const String ok = "data-00000001-0a.dtc";
+    for (final b in [
+      for (final n in [100000000, -1, "1"]) manifest(ok, log: n),
+      for (final n in [100000000, 0]) manifest(ok, next: n),
+    ]) {
+      expect(
+        () => format.decodeManifest(b),
         throwsA(isA<CorruptedException>()),
       );
     }
@@ -645,6 +658,8 @@ void main() {
       "savepoint-0.dts",
       "log-00000001.dtl",
       "data-00000001-0a.dtt",
+      "log-100000000.dtl",
+      "other",
     ]) {
       Directory(path).createSync();
       Link("$path/$name").createSync("../victim");

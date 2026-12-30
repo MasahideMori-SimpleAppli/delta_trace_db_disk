@@ -19,6 +19,7 @@ FORMAT_VERSION = 4  # 扱える形式の版
 # 作成したときの版。NaN か無限大を初めて保存するときに 2、消した要素を元の位置に初めて戻すときに 3、
 # 大きな要素の一部だけを初めて書くときに 4 になる
 FIRST_FORMAT = 1
+MAX_FILE = 99_999_999  # ログとデータファイルの番号の上限。ファイル名では8桁
 ROW_OPS = frozenset({"put", "back", "edit"})  # 要素の部分を持つ操作
 BLOCK_ROWS = 1000  # 1つの塊に入れる要素の数の上限
 BLOCK_BYTES = 1 << 20  # 1つの塊の大きさの目安。大きな要素では件数より先に区切る
@@ -202,8 +203,9 @@ def decode_manifest(b: bytes) -> Dict[str, Any]:
     m = decode_json(b[18:])
     if m["format"] > FORMAT_VERSION:
         raise UnsupportedFormatError("The database was made by a newer version.")
-    # commit も、復元の起点のファイル名になる
+    # 番号も、ファイル名になる
     if type(m["commit"]) is not int or any(
+            type(m[k]) is not int or not 1 <= m[k] <= MAX_FILE for k in ("log", "next_file")) or any(
             type(n) is not str or not _data_name.fullmatch(n) for n in m["files"].values()):
         raise CorruptedError("MANIFEST is damaged.")
     return m

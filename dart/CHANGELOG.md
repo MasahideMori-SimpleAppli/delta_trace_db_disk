@@ -1,3 +1,7 @@
+## 0.11.4+2
+
+* Fixed a security problem: the check for symbolic links in 0.11.4+1 was incomplete, and a crafted log number could still be used to overwrite files outside the directory. A database whose directory contains any symbolic link is now refused with `DiskDatabaseException`, and the file numbers are also checked. The file format has not changed.
+
 ## 0.11.4+1
 
 * Fixed a security problem: copying or backing up a maliciously crafted database could overwrite files outside its directory. The names of the data files are now checked, and a database with invalid names is refused with `CorruptedException`. The file format has not changed.

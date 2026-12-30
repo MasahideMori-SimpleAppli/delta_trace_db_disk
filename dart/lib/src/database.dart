@@ -452,12 +452,14 @@ class DeltaTraceDiskDatabase {
   /// If [collectionPermissions] is specified, it is refused unless
   /// [allowHistory] is true and the permissions for the changes it makes are
   /// given: add to put deleted items back, update to change items back, delete
-  /// to delete added items, and removeCollection.
+  /// to delete added items, and removeCollection to make a whole collection
+  /// again, or if the commit created the collection and the undo removes it.
   ///
   /// (ja) 1回の確定による変更だけを元に戻し、他の変更はそのまま残します。
   /// [collectionPermissions] を指定した場合は、[allowHistory] が真で、行う変更に応じた
   /// 権限がなければ断ります。消えた要素を戻すには add、変えた要素を戻すには update、
   /// 追加した要素を消すには delete、コレクションごと作り直すには removeCollection です。
+  /// コレクションを新しく作った確定を取り消して、コレクションごと消えるときにも、removeCollection が必要です。
   ///
   /// * [q] : The commit to undo.
   /// * [collectionPermissions] : Collection level operation permissions for

@@ -621,7 +621,10 @@ class Engine:
         """残っている確定を古い順に返す。[(操作, ファイル, 要素の位置)] は、要素の中身を読むために使う。"""
         with self._admin:
             last, size, _ = self._position()
-            m = next(iter(self.savepoints().values()))
+            sps = self.savepoints()
+            if not sps:
+                raise CorruptedError("Savepoint is missing.")
+            m = next(iter(sps.values()))
             logs = self._log_files(m["log"], last, size)
         return self._commits(m["commit"], logs)
 
@@ -633,6 +636,8 @@ class Engine:
         with self._admin:
             last, size, latest = self._position()
             ms = [*self.savepoints().values()]
+            if not ms:
+                raise CorruptedError("Savepoint is missing.")
             if ms[-1]["commit"] < self.manifest["commit"]:
                 ms.append(self.manifest)
             opened: Dict[str, ReadFile] = dict(self.state_files())
@@ -698,7 +703,14 @@ class Engine:
             raise FileExistsError(f"The directory is not empty: {dest}")
         with self._admin:  # コピーの間、ファイルの切り替えと削除を待たせる
             last, size, latest = self._position()
-            sps = self.savepoints()
+            try:
+                sps = self.savepoints()
+            except (CorruptedError, DecodeError, OSError) as e:
+                bad.append(str(e))
+                return bad
+            if not sps:
+                bad.append("Savepoint is missing.")
+                return bad
             if commit is None and time_ is None:
                 commit, stop = latest, None
             else:
@@ -740,6 +752,8 @@ class Engine:
 
     def _find(self, commit, time_, sps, last: int, size: int, latest: int) -> Tuple[int, int, int]:
         """指定された時点の (確定の番号, ログの番号, その確定が終わる位置) を探す。"""
+        if not sps:
+            raise CorruptedError("Savepoint is missing.")
         oldest = min(sps)
         if commit is not None and not oldest <= commit <= latest:
             raise ValueError(f"commit_id must be between {oldest} and {latest}.")
@@ -768,7 +782,14 @@ class Engine:
         bad: List[str] = []
         with self._admin:
             last, size, _ = self._position()
-            sps = self.savepoints()
+            try:
+                sps = self.savepoints()
+            except (CorruptedError, DecodeError, OSError) as e:
+                bad.append(str(e))
+                return bad
+            if not sps:
+                bad.append("Savepoint is missing.")
+                return bad
             seen = set()
             for m in [*sps.values(), self.manifest]:
                 for ref in _all_refs(m):
@@ -807,7 +828,9 @@ class Engine:
             live = sum(live_bytes(m).values())
             current = set(m["files"].values())
             data = sum(v for n, v in sizes.items() if n in current)
-            active = sum(v for n, v in sizes.items() if n.startswith("log-") and int(n[4:12]) >= m["log"])
+            active = sum(v for n, v in sizes.items()
+                         if len(n) == 16 and n.startswith("log-") and n.endswith(".dtl") and n[4:12].isdigit()
+                         and int(n[4:12]) >= m["log"])
             total = sum(sizes.values())
             return {"commit_id": self.state.commit_id, "total_bytes": total, "data_bytes": data, "live_bytes": live,
                     "log_bytes": active, "history_bytes": total - data - active,

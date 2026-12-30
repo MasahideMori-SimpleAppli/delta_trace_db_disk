@@ -5,6 +5,7 @@
 library;
 
 import 'dart:collection';
+import 'dart:io' show IOException;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -1020,6 +1021,10 @@ class QueryRun<T> {
     try {
       return _mergeInto(p!);
     } on DiskDatabaseException {
+      rethrow;
+    } on IOException {
+      rethrow;
+    } on OutOfMemoryError {
       rethrow;
     } on Exception {
       return _result(length: 0, error: "Merge failed");

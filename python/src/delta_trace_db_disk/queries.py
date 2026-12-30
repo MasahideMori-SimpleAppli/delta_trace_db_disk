@@ -22,7 +22,7 @@ def _time(name: str, v: Union[str, datetime, None]) -> Optional[datetime]:
         if t.tzinfo is None:
             raise ValueError
         return t.astimezone(timezone.utc)
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, OverflowError):
         raise ValueError(f"{name} must be a time with a time zone, such as 2026-01-31T09:00:00+09:00.") from None
 
 
@@ -112,7 +112,8 @@ class HistoryQuery(CloneableFile):
             raise ValueError("target is required when itemNode is specified.")
         _count("commitId", commit_id, 1)
         _count("beforeCommit", before_commit, 0)
-        _count("maxChanges", max_changes, 0)
+        if type(max_changes) is not int or max_changes < 0:
+            raise ValueError("maxChanges must be an integer of 0 or greater.")
         _count("limit", limit, 1)
         self.target = target
         self.item_node = item_node

@@ -260,7 +260,8 @@ def _index_old_logs(path: str, first: int, io: Plain) -> None:
     """0.4.0 までの版が残したログの目次を作る。1回の整理が長くならないよう、新しいものから少しずつ。"""
     left = OLD_LOGS
     names = set(os.listdir(path))
-    for n in sorted((int(x[4:12]) for x in names if x.startswith("log-") and x.endswith(".dtl")), reverse=True):
+    logs = [int(x[4:12]) for x in names if len(x) == 16 and x.startswith("log-") and x.endswith(".dtl") and x[4:12].isdigit()]
+    for n in sorted(logs, reverse=True):
         if n < first and index_name(n) not in names:
             f = io.open(os.path.join(path, log_name(n)))
             size = f.length()

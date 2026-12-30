@@ -1,3 +1,10 @@
+## 0.11.4+3
+
+* Fixed security problems in permission checks for `UndoQuery` and `HistoryQuery`: unauthorized callers can no longer obtain conflict item data or causes from restricted collections, drop collections or change serial numbers without the required permissions, or read cross-collection `cause` and source collection metadata. The file format has not changed.
+* Hardened reading of crafted database files (bounded zlib decompression for `.dtx` log indexes, bounds checks on `MANIFEST`, log frames, blocks, and encoded headers, and handling of unexpected `log-*` filenames) and added a JSON nesting depth limit to prevent crashes and out-of-memory errors.
+* Fixed `searchHistory` (`itemNode`) crashes and double-applied edits on multi-operation transactions (creating and updating in one transaction, or patching and deleting/patching a large item in one transaction), and fixed `patch(returnData: true)` sharing nested objects with cached copied collections.
+* Fixed `DeltaTraceDiskDatabase.close()` canceling earlier queued maintenance operations (`createSavepoint`, `purgeHistory`, `compact`), fixed a `ReceivePort` leak if compaction isolate spawning fails, preserved `IOException` and `OutOfMemoryError` in `merge`, validated the year range in `formatTime`, and aligned `UndoQuery.fromDict` with an empty `cause` map.
+
 ## 0.11.4+2
 
 * Fixed a security problem: the check for symbolic links in 0.11.4+1 was incomplete, and a crafted log number could still be used to overwrite files outside the directory. A database whose directory contains any symbolic link is now refused with `DiskDatabaseException`, and the file numbers are also checked. The file format has not changed.

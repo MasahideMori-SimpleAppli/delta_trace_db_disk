@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:delta_trace_db/delta_trace_db.dart';
 import 'package:delta_trace_db_disk/delta_trace_db_disk.dart';
+import 'package:delta_trace_db_disk/src/crc32.dart';
 import 'package:delta_trace_db_disk/src/files.dart' as files;
 import 'package:delta_trace_db_disk/src/native.dart' as native;
 import 'package:delta_trace_db_disk/src/format.dart' as format;
@@ -618,13 +619,18 @@ void main() {
   });
 
   test("names outside the directory are refused", () {
-    Uint8List manifest(dynamic name, {dynamic log = 1, dynamic next = 2}) =>
-        format.encodeManifest({
-          "format": 1,
-          "log": log,
-          "next_file": next,
-          "files": {"1": name},
-        });
+    Uint8List manifest(
+      dynamic name, {
+      dynamic commit = 0,
+      dynamic log = 1,
+      dynamic next = 2,
+    }) => format.encodeManifest({
+      "format": 1,
+      "commit": commit,
+      "log": log,
+      "next_file": next,
+      "files": {"1": name},
+    });
     format.decodeManifest(manifest("data-00000001-0a.dtc"));
     for (final name in [
       "../data-00000001-0a.dtc",
@@ -639,6 +645,7 @@ void main() {
     }
     const String ok = "data-00000001-0a.dtc";
     for (final b in [
+      for (final c in ["x/../../evil", -1]) manifest(ok, commit: c),
       for (final n in [100000000, -1, "1"]) manifest(ok, log: n),
       for (final n in [100000000, 0]) manifest(ok, next: n),
     ]) {
@@ -647,6 +654,55 @@ void main() {
         throwsA(isA<CorruptedException>()),
       );
     }
+  });
+
+  test("crafted dtx bomb, stray log name, deep JSON and out-of-range year", () {
+    final String path = "${temp()}/db";
+    final db = DeltaTraceDiskDatabaseSync(path, autoCompact: false);
+    add(db, [
+      {"k": 1},
+    ]);
+    db.compact();
+    // 1) 巨大な展開になる細工された .dtx（zlib ボム）は破棄され、ログから正しく読める
+    final int logSize = File("$path/log-00000001.dtl").lengthSync();
+    final List<int> bomb = ZLibCodec(level: 1).encode(Uint8List(50 << 20));
+    final Uint8List head = format.encodeJson({
+      "first": 1,
+      "size": logSize,
+      "ops": 1,
+      "undos": <dynamic>[],
+      "frames": [0, bomb.length],
+      "starts": [0, bomb.length],
+      "names": <String, dynamic>{},
+    });
+    final Uint8List body = format.concat([head, Uint8List.fromList(bomb)]);
+    final int crc = crc32(body, crc32(format.u32Bytes([head.length])));
+    File("$path/log-00000001.dtx").writeAsBytesSync(
+      format.concat([
+        Uint8List.fromList("DTDBIDX2".codeUnits),
+        format.u32Bytes([crc, head.length]),
+        body,
+      ]),
+    );
+    final r = db.searchHistory(HistoryQuery(target: "c"));
+    expect(r.isSuccess, true);
+    expect(r.commits.length, 1);
+    // 2) 無関係な log-*.dtl があっても compact / stats が落ちない
+    File("$path/log-bad.dtl").writeAsBytesSync(const []);
+    db.compact();
+    expect(db.stats()["commit_id"], 1);
+    // 3) 深い入れ子の JSON は StackOverflowError ではなく ArgumentError
+    Map<String, dynamic> deep = {};
+    for (int i = 0; i < 200; i++) {
+      deep = {"a": deep};
+    }
+    expect(() => format.encodeJson(deep), throwsArgumentError);
+    // 4) 範囲外の年は ArgumentError
+    expect(
+      () => db.searchHistory(HistoryQuery(until: DateTime.utc(10000, 1, 1))),
+      throwsArgumentError,
+    );
+    db.close();
   });
 
   test("symbolic links are refused", () {

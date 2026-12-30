@@ -72,11 +72,12 @@ class Grown:
         self.item: Optional[Dict[str, Any]] = None  # 組み立てたもの。共有するので、書き換えてはいけない
         if type(before) is Grown:
             self.base, self.extra = before.base, before.extra + size
-            self.edits = before.edits if len(before.edits) == before.n else before.edits[:before.n]
+            with Grown._lock:
+                self.edits = before.edits if len(before.edits) == before.n else before.edits[:before.n]
+                self.edits.append(edit)
+                self.n = len(self.edits)
         else:
-            self.base, self.extra, self.edits = before, size, []
-        self.edits.append(edit)
-        self.n = len(self.edits)
+            self.base, self.extra, self.edits, self.n = before, size, [edit], 1
 
     @property
     def size(self) -> int:
@@ -264,7 +265,10 @@ def patched(files: Files, ref, fields=None, exact=False):
         for p in ref[7]:
             pb = files.block(p)
             for s, d in zip(pb.seqs, pb.dicts(fields, exact)):
-                ds[b.find(s)] = d
+                j = b.find(s)
+                if j < 0:
+                    raise CorruptedError("A patch references an item that does not exist.")
+                ds[j] = d
             gone.update(pb.deleted)
         if gone:
             keep = [i for i, s in enumerate(seqs) if s not in gone]
@@ -601,7 +605,9 @@ class Tx:
         if puts:
             self.put(name, [s for s, _ in puts], [d for _, d in puts])
             if want:
-                out.update(puts)
+                c = self._write(name)
+                for s, _ in puts:
+                    out[s] = load_row(c.layers[-1].rows[s])
         if edits:
             self.need_format(4)
             c = self._write(name)
@@ -697,8 +703,11 @@ class State:
             c = tx._write(op[1])
             if op[0] == "edit":
                 for s, n in zip(op[2], op[3]):
+                    prev = current(c, s)
+                    if prev is None:
+                        raise CorruptedError("The log changes an item that does not exist.")
                     e = Located(f, pos, n)
-                    tx.set_row(c, s, Grown(current(c, s), e), None,
+                    tx.set_row(c, s, Grown(prev, e), None,
                                {x[0][0] for x in decode_values(_raw(e))} if c.indexes else ())
                     pos += n
                 continue

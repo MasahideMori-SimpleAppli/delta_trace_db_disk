@@ -643,7 +643,11 @@ class Tools:
             if isinstance(q.get("sortObj"), dict):
                 q["sortObj"].setdefault("className", "MultiSort" if "sortOrders" in q["sortObj"] else SingleSort.class_name)
         q = {"className": "TransactionQuery", "queries": queries} if multi else queries[0]
-        r = self._run({"className": "DryRunQuery", "query": q, "exampleLimit": limit} if dry else q)
+        if write:
+            with self._lock:
+                r = self._run(q)
+        else:
+            r = self._run({"className": "DryRunQuery", "query": q, "exampleLimit": limit} if dry else q)
         changes = [_fit({k: v for k, v in c.items() if v not in (0, False, [])}, self.max_bytes // len(r.changes))[0]
                    for c in r.changes] if dry else None
         r = r.result if dry else r

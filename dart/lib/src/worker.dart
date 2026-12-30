@@ -254,6 +254,7 @@ class Worker {
   Future<void> _maintenance = Future.value(); // 整理と履歴の削除は、1つずつ行う
   Future<void>? _compaction; // 実行中の整理
   bool _planned = false; // 自動の整理が、順番を待っているか、実行中か
+  bool _autoRunning = false; // 自動の整理が実行中か
   void Function()? _stopCompaction;
   int _jobs = 0;
   Completer<void>? _idle;
@@ -312,11 +313,17 @@ class Worker {
 
   // ------------------------------------------------------------ 整理
   void _compactLater() {
-    if (!_autoCompact || _planned || !e.needsCompaction) return;
+    if (!_autoCompact || _planned || _closing || !e.needsCompaction) return;
     _planned = true;
     _exclusive(() async {
-          if (e.needsCompaction) await _compact();
-        })
+          if (_closing || !e.needsCompaction) return;
+          _autoRunning = true;
+          try {
+            await _compact();
+          } finally {
+            _autoRunning = false;
+          }
+        }, background: true)
         .catchError((Object error, StackTrace stack) {
           if (_closing) return;
           logger.warning(
@@ -329,9 +336,17 @@ class Worker {
   }
 
   /// 前の整理や削除が終わってから行う。
-  Future<T> _exclusive<T>(Future<T> Function() run) {
+  Future<T> _exclusive<T>(
+    Future<T> Function() run, {
+    bool background = false,
+  }) {
+    if (_closing) {
+      return Future.error(DiskDatabaseException("The database is closed."));
+    }
     final f = _maintenance.then((_) {
-      if (_closing) throw DiskDatabaseException("The database is closed.");
+      if (background && _closing) {
+        throw DiskDatabaseException("The database is closed.");
+      }
       return run();
     });
     _maintenance = f.then((_) {}, onError: (_) {});
@@ -364,7 +379,7 @@ class Worker {
       switch (m) {
         case final SendPort control:
           _stopCompaction = () => control.send(null);
-          if (_closing) _stopCompaction!();
+          if (_closing && _autoRunning) _stopCompaction!();
         case CompactResult():
           result.complete(m);
         case (final Object error, final String stack):
@@ -376,12 +391,17 @@ class Worker {
           }
       }
     });
-    await Isolate.spawn(
-      _compactor,
-      (args, port.sendPort),
-      onExit: port.sendPort,
-      debugName: "delta_trace_db_disk compaction",
-    );
+    try {
+      await Isolate.spawn(
+        _compactor,
+        (args, port.sendPort),
+        onExit: port.sendPort,
+        debugName: "delta_trace_db_disk compaction",
+      );
+    } catch (_) {
+      port.close();
+      rethrow;
+    }
     return result.future;
   }
 
@@ -447,7 +467,7 @@ class Worker {
   // ------------------------------------------------------------ 閉じる
   Future<void> close() async {
     _closing = true;
-    _stopCompaction?.call(); // 中止した整理は、後でやり直される
+    if (_autoRunning) _stopCompaction?.call(); // 中止した自動の整理は、後でやり直される
     await _maintenance;
     while (_jobs > 0) {
       await (_idle ??= Completer()).future;

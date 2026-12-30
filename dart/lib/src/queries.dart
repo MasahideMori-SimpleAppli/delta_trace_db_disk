@@ -268,7 +268,7 @@ class UndoQuery extends CloneableFile {
       skipConflicts:
           _value<bool>(src, "skipConflicts", className, "true or false") ??
           false,
-      cause: cause == null ? null : Cause.fromDict(cause),
+      cause: cause == null || cause.isEmpty ? null : Cause.fromDict(cause),
     );
   }
 

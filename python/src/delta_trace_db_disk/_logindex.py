@@ -8,6 +8,7 @@
 import bisect
 import os
 import struct
+import threading
 import zlib
 from array import array
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
@@ -19,6 +20,15 @@ from delta_trace_db_disk.errors import CorruptedError, DecodeError
 
 MAGIC = b"DTDBIDX2"
 _HEAD = struct.Struct("<8sII")  # 目印, CRC, 見出しの長さ
+_ROW_BYTES = 25  # Q(8) + I(4) + Q(8) + I(4) + B(1)
+
+
+def _decompress(b, limit: int) -> bytes:
+    d = zlib.decompressobj()
+    out = d.decompress(b, limit + 1)
+    if len(out) > limit or d.unconsumed_tail or not d.eof:
+        raise ValueError("Index chunk is too large or damaged.")
+    return out
 
 
 def _crc(n: int, body) -> int:
@@ -83,7 +93,7 @@ class LogIndex:
         self._parts = 0
         self._packed: Dict[str, Any] = {}
         self._unsorted: set = set()
-        self._frame: Tuple[int, Any] = (-1, None)
+        self._lock = threading.Lock()
 
     # ------------------------------------------------------------ 作る
     def add(self, kind: bytes, meta: Dict[str, Any], pos: int, at: int, end: int) -> None:
@@ -178,18 +188,33 @@ class LogIndex:
             return None
         magic, crc, n = _HEAD.unpack_from(b)
         body = memoryview(b)[_HEAD.size:]
-        if magic != MAGIC or _crc(n, body) != crc:
+        if magic != MAGIC or n > len(body) or _crc(n, body) != crc:
             return None
-        h = fmt.decode_json(bytes(body[:n]))
-        if h["size"] != log_size:
+        try:
+            h = fmt.decode_json(bytes(body[:n]))
+            if not isinstance(h, dict) or h.get("size") != log_size or type(h.get("first")) is not int \
+                    or type(h.get("ops")) is not int or not isinstance(h.get("undos"), list) \
+                    or not isinstance(h.get("names"), dict):
+                return None
+            x = cls(h["first"])
+            data = body[n:]
+            limit = max(log_size * 20, 4 << 20)
+
+            def cut(p) -> bytes:
+                if not isinstance(p, list) or len(p) != 2 or type(p[0]) is not int or type(p[1]) is not int \
+                        or p[0] < 0 or p[1] < 0 or p[0] + p[1] > len(data):
+                    raise ValueError("Index range is out of bounds.")
+                return _decompress(data[p[0]:p[0] + p[1]], limit)
+
+            fb, sb = cut(h["frames"]), cut(h["starts"])
+            if len(fb) % 8 or len(sb) % 4 or len(fb) // 8 != len(sb) // 4 or not fb:
+                return None
+            x.pos, x.ops, x.undos = log_size, h["ops"], h["undos"]
+            x.frames, x.starts = array("Q", fb), array("I", sb)
+            x._packed = {k: (v, cut) for k, v in h["names"].items()}
+            return x
+        except (ValueError, KeyError, TypeError, IndexError, OverflowError, zlib.error, struct.error):
             return None
-        x = cls(h["first"])
-        data = body[n:]
-        cut = lambda p: zlib.decompress(data[p[0]:p[0] + p[1]])
-        x.pos, x.ops, x.undos = log_size, h["ops"], h["undos"]
-        x.frames, x.starts = array("Q", cut(h["frames"])), array("I", cut(h["starts"]))
-        x._packed = {k: (v, cut) for k, v in h["names"].items()}
-        return x
 
     # ------------------------------------------------------------ 使う
     @property
@@ -198,22 +223,32 @@ class LogIndex:
 
     def touches(self, name: str) -> Optional[Touches]:
         """（番号、操作の順）に並んだ変更。"""
-        x = self.names.get(name)
-        if x is None and name in self._packed:
-            (columns, n, rest), cut = self._packed[name]
-            x = Touches()
-            b, pos = cut(columns), 0
-            for k, t in x.KEYS:
-                a = array(t)
-                a.frombytes(b[pos:pos + n * a.itemsize])
-                pos += n * a.itemsize
-                setattr(x, k, a)
-            x.many, x.special = fmt.decode_json(cut(rest))
-            self.names[name] = x
-        elif name in self._unsorted:
-            x.sort()
-            self._unsorted.discard(name)
-        return x
+        with self._lock:
+            x = self.names.get(name)
+            if x is None and name in self._packed:
+                try:
+                    (columns, n, rest), cut = self._packed[name]
+                    if type(n) is not int or n < 0:
+                        raise ValueError("Invalid touch count.")
+                    b = cut(columns)
+                    if len(b) != n * _ROW_BYTES:
+                        raise ValueError("Invalid touch length.")
+                    x = Touches()
+                    pos = 0
+                    for k, t in x.KEYS:
+                        a = array(t)
+                        a.frombytes(b[pos:pos + n * a.itemsize])
+                        pos += n * a.itemsize
+                        setattr(x, k, a)
+                    x.many, x.special = fmt.decode_json(cut(rest))
+                    self.names[name] = x
+                    del self._packed[name]
+                except (ValueError, KeyError, TypeError, IndexError, OverflowError, zlib.error) as e:
+                    raise CorruptedError(f"Log index is damaged: {e}") from None
+            elif name in self._unsorted:
+                x.sort()
+                self._unsorted.discard(name)
+            return x
 
     def commit_of(self, op: int) -> int:
         return self.first + bisect.bisect_right(self.starts, op) - 1
@@ -240,6 +275,7 @@ class LogIndex:
         x = self.touches(name)
         if x is None:
             return
+        cache: List[Any] = [None, None]
         for s in seqs:
             out = []
             i = bisect.bisect_left(x.seq, s)
@@ -247,14 +283,18 @@ class LogIndex:
                 out.append((s, x.op[i], x.kind[i], x.off[i], x.size[i]))
                 i += 1
             for op, k, lo, hi, pos, at in x.many:
-                if lo <= s <= hi and (r := self._row(f, pos, at, s)) is not None:
+                if lo <= s <= hi and (r := self._row(f, pos, at, s, cache)) is not None:
                     out.append((s, op, k, *r))
             yield from sorted(out, key=lambda r: r[1])
 
-    def _row(self, f, pos: int, i: int, seq: int) -> Optional[Tuple[int, int]]:
+    @staticmethod
+    def _row(f, pos: int, i: int, seq: int, cache: List[Any]) -> Optional[Tuple[int, int]]:
         """多くの要素を書いた操作の中の、要素の (位置, 大きさ)。"""
-        if self._frame[0] != (pos, i):
-            _, _, meta, at = fmt.LogReader(f, 1 << 62).frame_at(pos)
+        if cache[0] != (pos, i):
+            fr = fmt.LogReader(f, 1 << 62).frame_at(pos)
+            if fr is None:
+                raise CorruptedError(f"{os.path.basename(f.path)} is damaged at {pos}.")
+            _, _, meta, at = fr
             for op in meta["ops"][:i]:
                 if op[0] in fmt.ROW_OPS:
                     at += sum(op[3])
@@ -264,5 +304,5 @@ class LogIndex:
                             op[3] if op[0] != "del" else [0] * len(op[2])):
                 where[s] = (at, n)
                 at += n
-            self._frame = ((pos, i), where)
-        return self._frame[1].get(seq)
+            cache[0], cache[1] = (pos, i), where
+        return cache[1].get(seq)

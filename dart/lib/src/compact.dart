@@ -231,7 +231,10 @@ class Compactor {
     final Set<String> names = {...namesIn(args.path)};
     final logs = [
       for (final n in names)
-        if (n.startsWith("log-") && n.endsWith(".dtl"))
+        if (n.length == 16 &&
+            n.startsWith("log-") &&
+            n.endsWith(".dtl") &&
+            int.tryParse(n.substring(4, 12)) != null)
           int.parse(n.substring(4, 12)),
     ]..sort((a, b) => b.compareTo(a));
     for (final n in logs) {

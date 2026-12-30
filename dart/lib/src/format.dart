@@ -123,6 +123,7 @@ class LogReader {
     final body = f.peek(pos + frameSize, n);
     if (body.length != n || crc32(body) != u32(h, 4)) return null;
     final int m = u32(body, 0);
+    if (m > n - 4) return null;
     return Frame(
       pos + frameSize + n,
       kind,
@@ -197,17 +198,37 @@ Map<String, dynamic> decodeManifest(Uint8List b) {
   if (head(9, 17) != crc32(body).toRadixString(16).padLeft(8, "0")) {
     throw CorruptedException("MANIFEST is damaged.");
   }
-  final Map<String, dynamic> m = decodeJson(body);
-  if ((m["format"] as int) > formatVersion) {
+  final Map<String, dynamic> m;
+  try {
+    final dynamic raw = decodeJson(body);
+    if (raw is! Map<String, dynamic>) {
+      throw CorruptedException("MANIFEST is damaged.");
+    }
+    m = raw;
+  } on FormatException {
+    throw CorruptedException("MANIFEST is damaged.");
+  }
+  final dynamic format = m["format"];
+  if (format is! int || format < 1) {
+    throw CorruptedException("MANIFEST is damaged.");
+  }
+  if (format > formatVersion) {
     throw UnsupportedFormatException(
       "The database was made by a newer version.",
     );
   }
-  final Iterable<dynamic> names = (m["files"] as Map<String, dynamic>).values;
+  final dynamic files = m["files"];
+  final dynamic commit = m["commit"];
   bool isNumber(dynamic n) => n is int && n >= 1 && n <= _maxFile;
-  if (!isNumber(m["log"]) ||
+  if (commit is! int ||
+      commit < 0 ||
+      !isNumber(m["log"]) ||
       !isNumber(m["next_file"]) ||
-      names.any((n) => n is! String || !_dataName.hasMatch(n))) {
+      files is! Map<String, dynamic> ||
+      (m.containsKey("cols") && m["cols"] is! List) ||
+      (m.containsKey("indexes") && m["indexes"] is! Map<String, dynamic>) ||
+      files.keys.any((k) => int.tryParse(k) == null || int.parse(k) < 0) ||
+      files.values.any((n) => n is! String || !_dataName.hasMatch(n))) {
     throw CorruptedException("MANIFEST is damaged.");
   }
   return m;
@@ -348,26 +369,41 @@ bool _isShape(Map<String, dynamic> item, List<String> shape) {
 class Block {
   final ReadFile f;
   final int base;
+  final int end;
   final Map<String, dynamic> h;
   final int n;
   final List<int> seqs;
   final List<int> deleted;
 
-  Block._(this.f, this.base, this.h, this.n, this.seqs, this.deleted);
+  Block._(this.f, this.base, this.end, this.h, this.n, this.seqs, this.deleted);
 
   factory Block(ReadFile f, int off, int size, int crc) {
     final b = f.read(off, size);
-    if (b.length != size || crc32(b) != crc) {
+    if (b.length != size || size < 4 || crc32(b) != crc) {
       throw CorruptedException("A block is damaged: ${f.path} at $off");
     }
     final int m = u32(b, 0);
-    final Map<String, dynamic> h = decodeJson(
-      Uint8List.sublistView(b, 4, 4 + m),
-    );
+    if (4 + m > size) {
+      throw CorruptedException("A block is damaged: ${f.path} at $off");
+    }
+    final Map<String, dynamic> h;
+    try {
+      final dynamic raw = decodeJson(Uint8List.sublistView(b, 4, 4 + m));
+      if (raw is! Map<String, dynamic> || raw["n"] is! int) {
+        throw CorruptedException("A block is damaged: ${f.path} at $off");
+      }
+      h = raw;
+    } on FormatException {
+      throw CorruptedException("A block is damaged: ${f.path} at $off");
+    }
     List<int> seqs(dynamic p) {
-      final int from = 4 + m + (p[0] as int);
+      final int p0 = p[0] as int, p1 = p[1] as int;
+      final int from = 4 + m + p0;
+      if (p0 < 0 || p1 < 0 || from + p1 > size || p1 % 8 != 0) {
+        throw CorruptedException("A block is damaged: ${f.path} at $off");
+      }
       return Uint8List.fromList(
-        Uint8List.sublistView(b, from, from + (p[1] as int)),
+        Uint8List.sublistView(b, from, from + p1),
       ).buffer.asUint64List();
     }
 
@@ -375,6 +411,7 @@ class Block {
     return Block._(
       f,
       off + 4 + m,
+      off + size,
       h,
       n,
       h.containsKey("seq") ? seqs(h["seq"]) : SeqRange(h["first"] ?? 0, n),
@@ -382,7 +419,13 @@ class Block {
     );
   }
 
-  Uint8List _part(dynamic p) => f.read(base + (p[0] as int), p[1]);
+  Uint8List _part(dynamic p) {
+    final int p0 = p[0] as int, p1 = p[1] as int;
+    if (p0 < 0 || p1 < 0 || base + p0 + p1 > end) {
+      throw CorruptedException("A block is damaged: ${f.path} at $base");
+    }
+    return f.read(base + p0, p1);
+  }
 
   /// [seq] の行。無ければ -1
   int find(int seq) {
@@ -444,9 +487,20 @@ class Block {
   /// 1行だけを、位置の表を使って読む。
   Map<String, dynamic> row(int i, [Set<String>? fields]) {
     Uint8List cell(dynamic p) {
-      final t = f.read(base + (p[1][0] as int) + 4 * i, 8);
+      final int idxOff = p[1][0] as int, dataOff = p[0][0] as int, dataLen = p[0][1] as int;
+      final int pos = base + idxOff + 4 * i;
+      if (idxOff < 0 || pos + 8 > end) {
+        throw CorruptedException("A block is damaged: ${f.path} at $base");
+      }
+      final t = f.read(pos, 8);
+      if (t.length != 8) {
+        throw CorruptedException("A block is damaged: ${f.path} at $base");
+      }
       final int a = u32(t, 0), b = u32(t, 4);
-      return f.read(base + (p[0][0] as int) + a, b - a - 1);
+      if (b <= a || dataOff < 0 || b - 1 > dataLen || base + dataOff + b - 1 > end) {
+        throw CorruptedException("A block is damaged: ${f.path} at $base");
+      }
+      return f.read(base + dataOff + a, b - a - 1);
     }
 
     if (h.containsKey("rows")) return decodeItem(cell(h["rows"]));

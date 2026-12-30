@@ -118,6 +118,7 @@ void _copy(String from, String name, String to, [int? size]) {
   int? commit,
   String? time,
 ) {
+  if (sps.isEmpty) throw CorruptedException("Savepoint is missing.");
   final int oldest = sps.keys.first;
   if (commit != null && (commit < oldest || commit > p.commit)) {
     throw ArgumentError("commitId must be between $oldest and ${p.commit}.");
@@ -160,28 +161,39 @@ void _copy(String from, String name, String to, [int? size]) {
 /// 全てのファイルの CRC と、履歴の連続を確かめる。問題の一覧を返す（空なら正常）。
 List<String> verify(Position p) {
   final List<String> bad = [];
-  final Map<int, Map<String, dynamic>> sps = savepointsOf(p.path, p.io);
+  final Map<int, Map<String, dynamic>> sps;
+  try {
+    sps = savepointsOf(p.path, p.io);
+  } on FileSystemException catch (e) {
+    return ["$e"];
+  } on DiskDatabaseException catch (e) {
+    return ["$e"];
+  }
+  if (sps.isEmpty) return ["Savepoint is missing."];
   final Map<String, ReadFile?> open = {};
   final Set<(String, int)> seen = {};
-  for (final m in [...sps.values, p.manifest]) {
-    for (final ref in allRefs(m)) {
-      final String name = m["files"]["${ref[0]}"];
-      if (!seen.add((name, ref[1]))) continue;
-      try {
-        final f = open.putIfAbsent(name, () => p.io.open(join(p.path, name)));
-        final b = f!.read(ref[1], ref[2]);
-        if (b.length != ref[2] || crc32(b) != ref[3]) {
-          bad.add("$name: damaged at ${ref[1]}");
+  try {
+    for (final m in [...sps.values, p.manifest]) {
+      for (final ref in allRefs(m)) {
+        final String name = m["files"]["${ref[0]}"];
+        if (!seen.add((name, ref[1]))) continue;
+        try {
+          final f = open.putIfAbsent(name, () => p.io.open(join(p.path, name)));
+          final b = f!.read(ref[1], ref[2]);
+          if (b.length != ref[2] || crc32(b) != ref[3]) {
+            bad.add("$name: damaged at ${ref[1]}");
+          }
+        } on FileSystemException catch (e) {
+          bad.add("$name: $e");
+        } on DiskDatabaseException catch (e) {
+          bad.add("$name: $e");
         }
-      } on FileSystemException catch (e) {
-        bad.add("$name: $e");
-      } on DiskDatabaseException catch (e) {
-        bad.add("$name: $e");
       }
     }
-  }
-  for (final f in open.values) {
-    f?.close();
+  } finally {
+    for (final f in open.values) {
+      f?.close();
+    }
   }
   int done = sps.keys.first;
   try {

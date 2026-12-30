@@ -405,6 +405,19 @@ void main() {
     await again.verify();
     await again.close();
   });
+
+  test("close waits for earlier queued maintenance operations", () async {
+    final String path = "${temp()}/db";
+    final db = await DeltaTraceDiskDatabase.open(path, autoCompact: false);
+    await db.executeQuery(
+      add("a", [
+        {"id": -1, "v": "x" * 200},
+      ]),
+    );
+    final sp = db.createSavepoint();
+    await db.close();
+    expect(await sp, 1);
+  });
 }
 
 void _openAndWait((String, SendPort) a) {

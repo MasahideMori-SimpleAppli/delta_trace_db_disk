@@ -98,7 +98,12 @@ class JsonWriter {
     length = at;
   }
 
-  void value(Object? v) {
+  static const int _maxDepth = 128;
+
+  void value(Object? v, [int depth = 0]) {
+    if (depth > _maxDepth) {
+      throw ArgumentError("JSON nesting depth exceeds $_maxDepth.");
+    }
     if (v is String) {
       string(v);
     } else if (v is int) {
@@ -123,14 +128,14 @@ class JsonWriter {
         if (k == r'$float') marked = true;
         string(k);
         byte(0x3A);
-        value(e);
+        value(e, depth + 1);
       });
       byte(0x7D);
     } else if (v is List) {
       byte(0x5B);
       for (int i = 0; i < v.length; i++) {
         if (i > 0) byte(0x2C);
-        value(v[i]);
+        value(v[i], depth + 1);
       }
       byte(0x5D);
     } else {

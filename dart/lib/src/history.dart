@@ -62,21 +62,24 @@ final Uint8List _atKey = ascii.encode('"at":"');
 /// JSON の全体を読まずに、確定の番号を得る。
 int _idOf(Frame fr) {
   final b = fr.raw;
-  if (indexOf(Uint8List.sublistView(b, 0, 6), _idKey) == 0) {
+  if (b.length >= 6 && indexOf(Uint8List.sublistView(b, 0, 6), _idKey) == 0) {
     int n = 0, i = 6;
-    for (; b[i] >= 0x30 && b[i] <= 0x39; i++) {
+    for (; i < b.length && b[i] >= 0x30 && b[i] <= 0x39; i++) {
       n = n * 10 + b[i] - 0x30;
     }
-    if (i > 6 && b[i] == 0x2C) return n;
+    if (i > 6 && i < b.length && b[i] == 0x2C) return n;
   }
   return fr.meta["id"];
 }
 
 String _atOf(Frame fr) {
-  final int i = indexOf(fr.raw, _atKey) + _atKey.length;
-  return ascii.decode(
-    Uint8List.sublistView(fr.raw, i, fr.raw.indexOf(0x22, i)),
-  );
+  final int at = indexOf(fr.raw, _atKey);
+  if (at >= 0) {
+    final int i = at + _atKey.length;
+    final int end = fr.raw.indexOf(0x22, i);
+    if (end >= 0) return ascii.decode(Uint8List.sublistView(fr.raw, i, end));
+  }
+  return fr.meta["at"];
 }
 
 /// 1本のログの中の、[done] より後の確定を順に返す。
@@ -152,10 +155,15 @@ class Info {
           o.op[2] is int &&
           !(o.query < queries.length && _replace.contains(_type(o.query)));
 
-  List<Map<String, dynamic>> causes() => [
-    ?meta["cause"],
-    for (final q in queries) ?q["cause"],
-  ];
+  List<Map<String, dynamic>> causes([String? target]) {
+    if (target != null && meta["q"] is Map && meta["q"]["queries"] != null) {
+      return [
+        for (final q in queries)
+          if (q["target"] == target && q["cause"] != null) q["cause"],
+      ];
+    }
+    return [?meta["cause"], for (final q in queries) ?q["cause"]];
+  }
 
   /// コレクションを丸ごと変えたか。
   bool whole(String name) => ops.any(
@@ -200,7 +208,7 @@ class Info {
     return out.values.toList();
   }
 
-  Map<String, dynamic> entry() {
+  Map<String, dynamic> entry([String? target]) {
     final List<Map<String, dynamic>> qs = [
       for (final q in queries)
         {...q}
@@ -212,7 +220,7 @@ class Info {
       "time": at,
       "kind": kind,
       "operations": operations(),
-      "cause": causes().firstOrNull,
+      "cause": causes(target).firstOrNull,
       if (undoOf != null) "undoOf": undoOf,
       if (qs.isNotEmpty)
         "query": qs.length == 1 && meta["q"]["queries"] == null
@@ -266,6 +274,7 @@ class Past {
     latest = p.commit;
     try {
       final List<Map<String, dynamic>> ms = [...engine.savepoints().values];
+      if (ms.isEmpty) throw CorruptedException("Savepoint is missing.");
       if ((ms.last["commit"] as int) < (p.manifest["commit"] as int)) {
         ms.add(p.manifest);
       }
@@ -287,9 +296,11 @@ class Past {
       }
       for (int n = ms.first["log"]; n <= p.log; n++) {
         final f = open(logName(n), engine.openLog(n));
-        final int? first = _first(f);
+        final int size = n == p.log ? p.size : f.length;
+        if (size <= logHeader.length) continue;
+        final int? first = _first(f, size);
         if (first != null) {
-          logs.add(_Log(first, n, f, n == p.log ? p.size : f.length));
+          logs.add(_Log(first, n, f, size));
         }
       }
     } catch (_) {
@@ -311,10 +322,16 @@ class Past {
 
   int get oldest => bases.first.$1["commit"];
 
-  static int? _first(ReadFile f) {
-    final b = f.read(logHeader.length + frameSize + 4, 40);
+  static int? _first(ReadFile f, int size) {
+    final int start = logHeader.length + frameSize + 4;
+    if (size <= start) return null;
+    final b = f.read(start, math.min(40, size - start));
     if (b.isEmpty) return null;
-    return _idOf(Frame(0, 0, b, 0));
+    try {
+      return _idOf(Frame(0, 0, b, 0));
+    } catch (_) {
+      throw CorruptedException("${f.path} is damaged.");
+    }
   }
 
   LogIndex index(int i) => engine.logIndex(logs[i].n, logs[i].f, logs[i].size);
@@ -627,7 +644,8 @@ class _ItemTracker {
       before.putIfAbsent((gen, s), () => rows.containsKey(s) ? rows[s] : old);
     }
 
-    for (final o in info.ops) {
+    for (int idx = 0; idx < info.ops.length; idx++) {
+      final o = info.ops[idx];
       final List<dynamic> op = o.op;
       final String t = op[0];
       final String? name = opName(op);
@@ -640,7 +658,7 @@ class _ItemTracker {
           final List<int> seqs = opSeqs(op);
           final data = o.f.read(at, sum(op[3]));
           if (must != null &&
-              (seqs is SeqRange || rows.isEmpty) &&
+              (t == "put" && info.adds(o) || rows.isEmpty) &&
               indexOf(data, must!) < 0) {
             continue;
           }
@@ -673,8 +691,8 @@ class _ItemTracker {
                 rows[s] = copy;
               }
             } else if (tops == null || e.any((x) => tops!.contains(x[0][0]))) {
-              final Item d = _after(info, name, s); // 変わった所だけでは、条件に合うかどうかが分からない
-              if (node.evaluate(d)) {
+              final Item? d = _after(info, name, s, idx); // 変わった所だけでは、条件に合うかどうかが分からない
+              if (d != null && node.evaluate(d)) {
                 touch(name, s, _unknown);
                 rows[s] = d;
               }
@@ -720,19 +738,60 @@ class _ItemTracker {
     ];
   }
 
-  Item _after(Info info, String name, int seq) {
-    Col? c;
+  Item? _after(Info info, String name, int seq, int stop) {
+    Col? a;
     try {
-      (_, c) = past.around(name, {seq}, info.id);
+      (a, _) = past.around(name, {seq}, info.id);
     } on _Slow {
-      c = past.statesOf(info, {name}).$2[name];
+      a = past.statesOf(info, {name}).$1[name];
     }
-    return readRows(c!, [seq])[seq]!;
+    Item? d = a == null ? null : readRows(a, [seq])[seq];
+    for (int idx = 0; idx <= stop; idx++) {
+      final o = info.ops[idx];
+      final List<dynamic> op = o.op;
+      if (opName(op) != name) continue;
+      final String t = op[0];
+      if (t == "put" || t == "back") {
+        final List<int> seqs = opSeqs(op);
+        final int j = seqs is SeqRange
+            ? (seq >= seqs.first && seq < seqs.first + seqs.length
+                  ? seq - seqs.first
+                  : -1)
+            : seqs.indexOf(seq);
+        if (j >= 0) {
+          final List<dynamic> lens = op[3];
+          int off = o.at;
+          for (int i = 0; i < j; i++) {
+            off += lens[i] as int;
+          }
+          d = decodeItem(o.f.read(off, lens[j]));
+        }
+      } else if (t == "edit") {
+        final int j = (op[2] as List).indexOf(seq);
+        if (j >= 0 && d != null) {
+          final List<dynamic> lens = op[3];
+          int off = o.at;
+          for (int i = 0; i < j; i++) {
+            off += lens[i] as int;
+          }
+          final Item copy = decodeItem(encodeRow(d));
+          applyEdits(copy, decodeValues(o.f.read(off, lens[j])));
+          d = copy;
+        }
+      } else if (t == "del") {
+        if ((op[2] as List).contains(seq)) d = null;
+      } else if (t == "clear" || t == "drop" || t == "new") {
+        d = null;
+      }
+    }
+    return d;
   }
 
   /// [i] 番目のログで、[feed] する必要がある確定。全てなら null
   Iterable<int>? commits(int i) =>
-      must == null || names.length > 1 ? null : _some(i, past.index(i), must!);
+      must == null || must!.length > (1 << 20) || names.length > 1
+      ? null
+      : _some(i, past.index(i), must!);
 
   Iterable<int> _some(int i, LogIndex x, Uint8List must) sync* {
     final String name = q.target!;
@@ -807,12 +866,12 @@ class _ItemTracker {
   }
 }
 
-HistoryResult search(Engine engine, HistoryQuery q) {
+HistoryResult search(Engine engine, HistoryQuery q, {String? onlyTarget}) {
   final Set<String> names = {?q.target};
   while (true) {
     final past = Past(engine);
     try {
-      return _search(past, q, names);
+      return _search(past, q, names, onlyTarget);
     } on _More catch (e) {
       names.add(e.name);
     } finally {
@@ -856,7 +915,12 @@ _Filter? _wordFilter(Target w) {
   return _shortKanji.hasMatch(t) ? (raw, _) => has(raw, b) : null;
 }
 
-HistoryResult _search(Past past, HistoryQuery q, Set<String> names) {
+HistoryResult _search(
+  Past past,
+  HistoryQuery q,
+  Set<String> names, [
+  String? onlyTarget,
+]) {
   final String? error = tooLong(q.text ?? "");
   if (error != null) {
     return HistoryResult(isSuccess: false, commits: [], errorMessage: error);
@@ -913,7 +977,7 @@ HistoryResult _search(Past past, HistoryQuery q, Set<String> names) {
       return false;
     }
     if (q.who == null && q.serial == null && words.isEmpty) return true;
-    for (final c in info.causes()) {
+    for (final c in info.causes(onlyTarget)) {
       if (q.who != null && c["who"]["id"] != q.who) continue;
       if (q.serial != null &&
           q.serial != c["serial"] &&
@@ -1005,7 +1069,7 @@ HistoryResult _search(Past past, HistoryQuery q, Set<String> names) {
       : const {};
   final List<Map<String, dynamic>> out = [];
   for (final (info, items) in found) {
-    final d = info.entry();
+    final d = info.entry(onlyTarget);
     if (undone.containsKey(info.id)) d["undoneBy"] = undone[info.id];
     if (q.withChanges && items == null) {
       d["changes"] = changed[info.id] ?? [];
@@ -1014,9 +1078,10 @@ HistoryResult _search(Past past, HistoryQuery q, Set<String> names) {
         for (final c in items!)
           if (identical(c.before, _unknown)) c.seq,
       ];
-      final Map<int, Item> old = seqs.isEmpty
-          ? const {}
-          : readRows(past.statesOf(info, {q.target!}).$1[q.target]!, seqs);
+      final Col? col = seqs.isEmpty
+          ? null
+          : past.statesOf(info, {q.target!}).$1[q.target];
+      final Map<int, Item> old = col == null ? const {} : readRows(col, seqs);
       d["changes"] = [
         for (final c in items.take(q.maxChanges))
           <String, dynamic>{
@@ -1296,6 +1361,14 @@ UndoResult _undo(
     );
   }
   final Info info = past.info(n);
+  final List<String> names = info.names;
+  void need(String name, EnumQueryType what) {
+    if (!allowed(name, what)) throw _Refused("Operation not permitted.");
+  }
+
+  for (final name in names) {
+    need(name, EnumQueryType.search);
+  }
   final Map<int, int> undone = _undone(past.undos(n));
   if (undone.containsKey(n)) {
     throw _Refused("Commit $n has already been undone by commit ${undone[n]}.");
@@ -1327,22 +1400,17 @@ UndoResult _undo(
       "target": name,
       "commitId": by,
       "time": i?.at,
-      "cause": i?.causes().firstOrNull,
+      "cause": i?.causes(name).firstOrNull,
       "item": item,
       if (fields.isNotEmpty) "fields": fields,
     };
   }
 
-  final List<String> names = info.names;
   final Set<String> whole = names.where(info.whole).toSet();
   final (before, after) = past.statesOf(info, names.toSet());
   final List<Map<String, dynamic>> blocked = [];
   final List<(String, int, Item?, List<String>)> conflicts = [];
   final List<Map<String, dynamic>> report = [];
-
-  void need(String name, EnumQueryType what) {
-    if (!allowed(name, what)) throw _Refused("Operation not permitted.");
-  }
 
   (int?, Map<String, dynamic>?) run(Tx tx) {
     final Set<String> settled = {};
@@ -1439,10 +1507,14 @@ UndoResult _undo(
         final Col c = tx.col(name)!;
         // 連番は、clear で 0 に戻していたときだけ元に戻す
         if (whole.contains(name) && a!.serial > c.serial) {
+          need(name, EnumQueryType.add);
           tx.run(["serial", name, a.serial]);
         }
         gone = a == null && unchanged && c.length == 0;
-        if (gone) tx.run(["drop", name]); // この確定が作り、他に使われていない
+        if (gone) {
+          need(name, EnumQueryType.removeCollection);
+          tx.run(["drop", name]); // この確定が作り、他に使われていない
+        }
       }
       if (added + updated + deleted > 0 || whole.contains(name) || gone) {
         report.add({

@@ -33,6 +33,34 @@ String indexName(int n) => "log-${n.toString().padLeft(8, "0")}.dtx";
 /// 見出しの長さも含めた CRC
 int _crc(int n, Uint8List body) => crc32(body, crc32(u32Bytes([n])));
 
+class _BoundedSink implements Sink<List<int>> {
+  final int limit;
+  final BytesBuilder _out = BytesBuilder(copy: false);
+
+  _BoundedSink(this.limit);
+
+  @override
+  void add(List<int> data) {
+    if (_out.length + data.length > limit) {
+      throw const FormatException("Index chunk is too large.");
+    }
+    _out.add(data);
+  }
+
+  @override
+  void close() {}
+
+  Uint8List takeBytes() => _out.takeBytes();
+}
+
+Uint8List _decompress(Uint8List b, int limit) {
+  final sink = _BoundedSink(limit);
+  final conv = _zlib.decoder.startChunkedConversion(sink);
+  conv.add(b);
+  conv.close();
+  return sink.takeBytes();
+}
+
 void makeIndex(String path, int n, LogIndex index, int logSize, Io io) {
   final String p = join(path, indexName(n));
   io.write("$p.tmp", index.encode(logSize));
@@ -264,43 +292,77 @@ class LogIndex {
     final int n = u32(b, 12);
     final body = Uint8List.sublistView(b, 16);
     if (n > body.length || _crc(n, body) != u32(b, 8)) return null;
-    final Map<String, dynamic> h = decodeJson(
-      Uint8List.sublistView(body, 0, n),
-    );
-    if (h["size"] != logSize) return null;
-    Uint8List cut(dynamic p) {
-      final int from = n + (p[0] as int);
-      return Uint8List.fromList(
-        _zlib.decode(Uint8List.sublistView(body, from, from + (p[1] as int))),
-      );
-    }
+    try {
+      final dynamic raw = decodeJson(Uint8List.sublistView(body, 0, n));
+      if (raw is! Map<String, dynamic> ||
+          raw["size"] != logSize ||
+          raw["first"] is! int ||
+          raw["ops"] is! int ||
+          raw["undos"] is! List ||
+          raw["names"] is! Map<String, dynamic>) {
+        return null;
+      }
+      final Map<String, dynamic> h = raw;
+      final int limit = math.max(logSize * 20, 4 << 20);
+      Uint8List cut(dynamic p) {
+        if (p is! List || p.length != 2 || p[0] is! int || p[1] is! int) {
+          throw const FormatException("Index range is invalid.");
+        }
+        final int off = p[0] as int, len = p[1] as int;
+        final int from = n + off;
+        if (off < 0 || len < 0 || from + len > body.length) {
+          throw const FormatException("Index range is out of bounds.");
+        }
+        return _decompress(Uint8List.sublistView(body, from, from + len), limit);
+      }
 
-    final x = LogIndex(h["first"]);
-    x.pos = logSize;
-    x.ops = h["ops"];
-    x.undos = (h["undos"] as List).cast();
-    x.frames = cut(h["frames"]).buffer.asUint64List();
-    x.starts = cut(h["starts"]).buffer.asUint32List();
-    (h["names"] as Map<String, dynamic>).forEach((name, v) {
-      x._packed[name] = () {
-        final Uint8List c = cut(v[0]);
-        final int m = v[1];
-        int at = 0;
-        Uint8List next(int size) =>
-            Uint8List.fromList(Uint8List.sublistView(c, at, at += size * m));
-        final List<dynamic> rest = decodeJson(cut(v[2]));
-        return Touches._(
-          next(8).buffer.asUint64List(),
-          next(4).buffer.asUint32List(),
-          next(8).buffer.asUint64List(),
-          next(4).buffer.asUint32List(),
-          next(1),
-          (rest[0] as List).cast(),
-          (rest[1] as List).cast(),
-        );
-      };
-    });
-    return x;
+      final Uint8List fb = cut(h["frames"]), sb = cut(h["starts"]);
+      if (fb.isEmpty ||
+          fb.length % 8 != 0 ||
+          sb.length % 4 != 0 ||
+          fb.length ~/ 8 != sb.length ~/ 4) {
+        return null;
+      }
+      final x = LogIndex(h["first"]);
+      x.pos = logSize;
+      x.ops = h["ops"];
+      x.undos = (h["undos"] as List).cast();
+      x.frames = fb.buffer.asUint64List();
+      x.starts = sb.buffer.asUint32List();
+      (h["names"] as Map<String, dynamic>).forEach((name, v) {
+        x._packed[name] = () {
+          try {
+            if (v is! List || v.length != 3 || v[1] is! int || (v[1] as int) < 0) {
+              throw const FormatException("Index entry is invalid.");
+            }
+            final Uint8List c = cut(v[0]);
+            final int m = v[1] as int;
+            if (c.length != m * 25) {
+              throw const FormatException("Index touch length is invalid.");
+            }
+            int at = 0;
+            Uint8List next(int size) => Uint8List.fromList(
+              Uint8List.sublistView(c, at, at += size * m),
+            );
+            final List<dynamic> rest = decodeJson(cut(v[2]));
+            return Touches._(
+              next(8).buffer.asUint64List(),
+              next(4).buffer.asUint32List(),
+              next(8).buffer.asUint64List(),
+              next(4).buffer.asUint32List(),
+              next(1),
+              (rest[0] as List).cast(),
+              (rest[1] as List).cast(),
+            );
+          } catch (e) {
+            throw CorruptedException("Log index is damaged: $e");
+          }
+        };
+      });
+      return x;
+    } catch (_) {
+      return null;
+    }
   }
 
   // ------------------------------------------------------------ 使う

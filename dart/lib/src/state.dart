@@ -329,7 +329,13 @@ Chunk patched(
     final Block pb = files.block(p);
     final List<Item> pd = pb.dicts(fields, exact);
     for (int i = 0; i < pb.n; i++) {
-      ds[b.find(pb.seqs[i])] = pd[i];
+      final int j = b.find(pb.seqs[i]);
+      if (j < 0) {
+        throw CorruptedException(
+          "A patch references an item that does not exist.",
+        );
+      }
+      ds[j] = pd[i];
     }
     gone.addAll(pb.deleted);
   }
@@ -794,7 +800,12 @@ class Tx {
     }
     if (puts.isNotEmpty) {
       put(name, puts.keys.toList(), puts.values.toList());
-      if (want) out.addAll(puts);
+      if (want) {
+        final Col c = write(name);
+        for (final s in puts.keys) {
+          out[s] = loadRow(c.layers.last.rows[s]!);
+        }
+      }
     }
     if (edits.isNotEmpty) {
       needFormat(4);
@@ -941,7 +952,13 @@ class DbState {
           tx.setRow(c, seqs[i], e);
           continue;
         }
-        tx.setRow(c, seqs[i], Grown(current(c, seqs[i])!, e), null, {
+        final Object? prev = current(c, seqs[i]);
+        if (prev == null) {
+          throw CorruptedException(
+            "The log changes an item that does not exist.",
+          );
+        }
+        tx.setRow(c, seqs[i], Grown(prev, e), null, {
           if (c.indexes.isNotEmpty)
             for (final x in decodeValues(rowBytes(e))) x[0][0],
         });

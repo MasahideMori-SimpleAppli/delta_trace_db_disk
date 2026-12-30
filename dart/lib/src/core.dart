@@ -105,6 +105,35 @@ bool _may(
               allows.contains(EnumQueryType.searchOne));
 }
 
+/// 履歴のクエリ辞書が参照するコレクションの名前。
+List<String> _queryRefs(Map<String, dynamic> q) {
+  final List<String> out = [];
+  for (final k in const ["target", "copyTo"]) {
+    final v = q[k];
+    if (v is String && v.isNotEmpty) out.add(v);
+  }
+  final joins = q["joins"];
+  if (joins is List) {
+    for (final j in joins) {
+      if (j is Map && j["collection"] is String) out.add(j["collection"]);
+    }
+  }
+  final m = q["mergeQueryParams"];
+  if (m is Map) {
+    for (final k in const ["base", "output", "serialBase"]) {
+      final v = m[k];
+      if (v is String && v.isNotEmpty) out.add(v);
+    }
+    final src = m["source"];
+    if (src is List) {
+      for (final v in src) {
+        if (v is String && v.isNotEmpty) out.add(v);
+      }
+    }
+  }
+  return out;
+}
+
 const Map<String, bool> _defaults = {
   "returnData": false,
   "resetSerial": false,
@@ -550,18 +579,36 @@ class Core {
         errorMessage: "Operation not permitted.",
       );
     }
-    final r = h.search(e, q);
+    final r = h.search(
+      e,
+      q,
+      onlyTarget: permissions != null ? q.target : null,
+    );
     if (permissions != null) {
+      bool can(String n) => _maySearch(permissions, n, null);
       // 1回の確定が、他のコレクションも変えていることがある
-      List<dynamic> mine(List<dynamic> of) => [
-        for (final i in of)
-          if (i["target"] == q.target) i,
-      ];
       for (final d in r.commits) {
-        d["operations"] = mine(d["operations"]).cast<Map<String, dynamic>>();
+        final ops = [
+          for (final o in d["operations"] as List)
+            if (o["target"] == q.target) o as Map<String, dynamic>,
+        ];
+        for (final o in ops) {
+          if (o["copyOf"] is String && !can(o["copyOf"])) o.remove("copyOf");
+        }
+        d["operations"] = ops;
         final query = d["query"];
-        if (query != null && query["queries"] != null) {
-          query["queries"] = mine(query["queries"]);
+        if (query is Map<String, dynamic>) {
+          if (query["queries"] is List) {
+            query["queries"] = [
+              for (final i in query["queries"] as List)
+                if (i is Map<String, dynamic> &&
+                    i["target"] == q.target &&
+                    _queryRefs(i).every(can))
+                  i,
+            ];
+          } else if (!_queryRefs(query).every(can)) {
+            d.remove("query");
+          }
         }
       }
     }

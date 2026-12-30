@@ -49,6 +49,9 @@ String newToken(int bytes) => [
 /// Python 版と同じ形（UTC、マイクロ秒まで）。文字列のまま前後を比べられる。
 String formatTime(DateTime t) {
   t = t.toUtc();
+  if (t.year < 1 || t.year > 9999) {
+    throw ArgumentError("Year must be between 1 and 9999.");
+  }
   String two(int n) => n.toString().padLeft(2, "0");
   final int us = t.millisecond * 1000 + t.microsecond;
   return "${t.year.toString().padLeft(4, "0")}-${two(t.month)}-${two(t.day)}"
@@ -734,7 +737,10 @@ class Engine {
     sizes.forEach((n, v) {
       total += v;
       if (now.contains(n)) data += v;
-      if (n.startsWith("log-") &&
+      if (n.length == 16 &&
+          n.startsWith("log-") &&
+          n.endsWith(".dtl") &&
+          int.tryParse(n.substring(4, 12)) != null &&
           int.parse(n.substring(4, 12)) >= (manifest["log"] as int)) {
         active += v;
       }

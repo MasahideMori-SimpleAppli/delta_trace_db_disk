@@ -154,6 +154,8 @@ class LogReader:
         if zlib.crc32(body) != crc:
             return None
         m = _U32.unpack_from(body)[0]
+        if 4 + m > n:
+            return None
         return pos + FRAME.size + n, kind, body[4:4 + m], pos + FRAME.size + 4 + m
 
     def check_decoded(self, pos: int) -> None:
@@ -200,13 +202,23 @@ def decode_manifest(b: bytes) -> Dict[str, Any]:
         raise UnsupportedFormatError("The database was made by a newer version.")
     if b[9:17] != b"%08x" % zlib.crc32(b[18:]):
         raise CorruptedError("MANIFEST is damaged.")
-    m = decode_json(b[18:])
+    try:
+        m = decode_json(b[18:])
+    except (ValueError, UnicodeDecodeError):
+        raise CorruptedError("MANIFEST is damaged.") from None
+    if not isinstance(m, dict) or type(m.get("format")) is not int or m["format"] < 1:
+        raise CorruptedError("MANIFEST is damaged.")
     if m["format"] > FORMAT_VERSION:
         raise UnsupportedFormatError("The database was made by a newer version.")
     # 番号も、ファイル名になる
-    if type(m["commit"]) is not int or any(
-            type(m[k]) is not int or not 1 <= m[k] <= MAX_FILE for k in ("log", "next_file")) or any(
-            type(n) is not str or not _data_name.fullmatch(n) for n in m["files"].values()):
+    files = m.get("files")
+    if type(m.get("commit")) is not int or m["commit"] < 0 or any(
+            type(m.get(k)) is not int or not 1 <= m[k] <= MAX_FILE for k in ("log", "next_file")) \
+            or not isinstance(files, dict) \
+            or ("cols" in m and not isinstance(m["cols"], list)) \
+            or ("indexes" in m and not isinstance(m["indexes"], dict)) \
+            or any(not isinstance(k, str) or not k.isdigit() for k in files) \
+            or any(type(n) is not str or not _data_name.fullmatch(n) for n in files.values()):
         raise CorruptedError("MANIFEST is damaged.")
     return m
 
@@ -269,25 +281,35 @@ def encode_block(rows: List[Tuple[int, Dict[str, Any]]], deleted: List[int] = ()
 
 class Block:
     """1つの塊を読む。最初に開くときに全体の CRC を確かめ、その後は必要な部分だけを読む。"""
-    __slots__ = ("f", "base", "h", "seqs", "deleted", "n")
+    __slots__ = ("f", "base", "end", "h", "seqs", "deleted", "n")
 
     def __init__(self, f, off: int, size: int, crc: int):
         b = f.read(off, size)
-        if len(b) != size or zlib.crc32(b) != crc:
+        if len(b) != size or size < 4 or zlib.crc32(b) != crc:
             raise CorruptedError(f"A block is damaged: {f.path} at {off}")
         m = _U32.unpack_from(b)[0]
-        self.h = h = decode_json(b[4:4 + m])
+        if 4 + m > size:
+            raise CorruptedError(f"A block is damaged: {f.path} at {off}")
+        try:
+            self.h = h = decode_json(b[4:4 + m])
+        except (ValueError, UnicodeDecodeError):
+            raise CorruptedError(f"A block is damaged: {f.path} at {off}") from None
         self.f = f
         self.base = off + 4 + m
+        self.end = off + size
         self.n = h["n"]
 
         def part(p):
+            if p[0] < 0 or p[1] < 0 or 4 + m + p[0] + p[1] > size or p[1] % 8:
+                raise CorruptedError(f"A block is damaged: {f.path} at {off}")
             return b[4 + m + p[0]:4 + m + p[0] + p[1]]
 
         self.seqs = array("Q", part(h["seq"])) if "seq" in h else range(h.get("first", 0), h.get("first", 0) + self.n)
         self.deleted = array("Q", part(h["del"])) if "del" in h else ()
 
     def _part(self, p) -> bytes:
+        if p[0] < 0 or p[1] < 0 or self.base + p[0] + p[1] > self.end:
+            raise CorruptedError(f"A block is damaged: {self.f.path} at {self.base}")
         return self.f.read(self.base + p[0], p[1])
 
     def find(self, seq: int) -> int:
@@ -329,7 +351,15 @@ class Block:
         h = self.h
 
         def cell(p) -> bytes:
-            a, b = struct.unpack("<II", self.f.read(self.base + p[1][0] + 4 * i, 8))
+            pos = self.base + p[1][0] + 4 * i
+            if p[1][0] < 0 or pos + 8 > self.end:
+                raise CorruptedError(f"A block is damaged: {self.f.path} at {self.base}")
+            ab = self.f.read(pos, 8)
+            if len(ab) != 8:
+                raise CorruptedError(f"A block is damaged: {self.f.path} at {self.base}")
+            a, b = struct.unpack("<II", ab)
+            if b <= a or p[0][0] < 0 or b - 1 > p[0][1] or self.base + p[0][0] + b - 1 > self.end:
+                raise CorruptedError(f"A block is damaged: {self.f.path} at {self.base}")
             return self.f.read(self.base + p[0][0] + a, b - a - 1)
 
         if "rows" in h:

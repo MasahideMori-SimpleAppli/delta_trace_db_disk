@@ -1,6 +1,7 @@
 # coding: utf-8
 import logging
 import os
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterator, List, Optional, Union
@@ -33,6 +34,28 @@ def _may_search(permissions: Dict[str, Permission], name: str, node: Optional[Qu
     """この条件で検索できるか。deny_regex も含めて、search か searchOne のクエリと同じように調べる。"""
     return any(UtilQuery.check_permissions(Query(name, t, query_node=node), permissions)
                for t in (EnumQueryType.search, EnumQueryType.searchOne))
+
+
+def _query_refs(q: Dict[str, Any]) -> List[str]:
+    """履歴のクエリ辞書が参照するコレクションの名前。"""
+    out: List[str] = []
+    for k in ("target", "copyTo"):
+        v = q.get(k)
+        if isinstance(v, str) and v:
+            out.append(v)
+    for j in q.get("joins") or ():
+        if isinstance(j, dict) and isinstance(j.get("collection"), str):
+            out.append(j["collection"])
+    m = q.get("mergeQueryParams")
+    if isinstance(m, dict):
+        for k in ("base", "output", "serialBase"):
+            v = m.get(k)
+            if isinstance(v, str) and v:
+                out.append(v)
+        for v in m.get("source") or ():
+            if isinstance(v, str) and v:
+                out.append(v)
+    return out
 
 
 @dataclass(frozen=True)
@@ -141,6 +164,7 @@ class DeltaTraceDiskDatabase:
         if compact_bytes < 1 or cache_blocks < 1:
             raise ValueError("compact_bytes and cache_blocks must be positive.")
         self._listeners: Dict[str, Dict[Any, Callable[[], None]]] = {}
+        self._listener_lock = threading.RLock()
         self._e = Engine(os.fspath(path), create, sync, compact_bytes, compaction, cache_blocks,
                          PLAIN if encode is None or decode is None else Coded(encode, decode))
 
@@ -455,9 +479,10 @@ class DeltaTraceDiskDatabase:
         name : Optional[str]
             If set, the listener is registered with that name.
         """
-        d = dict(self._listeners.get(target, {}))
-        d[("cb", cb) if name is None else ("name", name)] = cb
-        self._listeners[target] = d
+        with self._listener_lock:
+            d = dict(self._listeners.get(target, {}))
+            d[("cb", cb) if name is None else ("name", name)] = cb
+            self._listeners[target] = d
 
     def remove_listener(self, target: str, cb: Callable[[], None], name: Optional[str] = None) -> None:
         """
@@ -474,21 +499,26 @@ class DeltaTraceDiskDatabase:
         name : Optional[str]
             The name used for the registration.
         """
-        d = dict(self._listeners.get(target, {}))
-        d.pop(("cb", cb) if name is None else ("name", name), None)
-        self._listeners[target] = d
+        with self._listener_lock:
+            d = dict(self._listeners.get(target, {}))
+            d.pop(("cb", cb) if name is None else ("name", name), None)
+            self._listeners[target] = d
 
     def _after(self, q: Query, changed: List[str]) -> None:
         if q.type == qr.T.removeCollection:
-            self._listeners.pop(q.target, None)  # インメモリ版と同じく、リスナーもコレクションと共に消える
+            with self._listener_lock:
+                self._listeners.pop(q.target, None)  # インメモリ版と同じく、リスナーもコレクションと共に消える
         self._notify(changed)
 
     def _notify(self, changed: List[str]) -> None:
         for name in dict.fromkeys(changed):
             # インメモリ版と同じく、名前の無いものを先に呼び、途中で解除されたものは呼ばない
-            for key, cb in sorted(self._listeners.get(name, {}).items(), key=lambda x: x[0][0]):
-                if self._listeners.get(name, {}).get(key) != cb:
-                    continue
+            with self._listener_lock:
+                items = sorted(self._listeners.get(name, {}).items(), key=lambda x: x[0][0])
+            for key, cb in items:
+                with self._listener_lock:
+                    if self._listeners.get(name, {}).get(key) != cb:
+                        continue
                 try:
                     cb()
                 except Exception:
@@ -785,12 +815,21 @@ class DeltaTraceDiskDatabase:
         if collection_permissions is not None and not (
                 allow_history and q.target is not None and _may_search(collection_permissions, q.target, q.item_node)):
             return HistoryResult(False, [], error_message="Operation not permitted.")
-        r = _history.search(self._e, q)
+        r = _history.search(self._e, q, q.target if collection_permissions is not None else None)
         if collection_permissions is not None:  # 1回の確定が、他のコレクションも変えていることがある
+            can = lambda n: _may_search(collection_permissions, n, None)
             for d in r.commits:
-                d["operations"] = [o for o in d["operations"] if o["target"] == q.target]
-                if d.get("query", {}).get("className") == "TransactionQuery":
-                    d["query"]["queries"] = [i for i in d["query"]["queries"] if i["target"] == q.target]
+                ops = [o for o in d["operations"] if o["target"] == q.target]
+                for o in ops:
+                    if "copyOf" in o and not can(o["copyOf"]):
+                        del o["copyOf"]
+                d["operations"] = ops
+                qd = d.get("query")
+                if qd is not None:
+                    if qd.get("className") == "TransactionQuery":
+                        qd["queries"] = [i for i in qd["queries"] if i.get("target") == q.target and all(can(n) for n in _query_refs(i))]
+                    elif not all(can(n) for n in _query_refs(qd)):
+                        del d["query"]
         return r
 
     def last_change(self, target: str, node: QueryNode) -> Optional[Dict[str, Any]]:
@@ -877,7 +916,10 @@ class DeltaTraceDiskDatabase:
         if time is not None:
             if time.tzinfo is None:
                 raise ValueError("time must be timezone-aware.")
-            at = time.astimezone(timezone.utc).isoformat(timespec="microseconds")
+            try:
+                at = time.astimezone(timezone.utc).isoformat(timespec="microseconds")
+            except OverflowError:
+                raise ValueError("time is out of range.") from None
         return self._e.copy_to(os.fspath(dest), commit_id, at)
 
     def backup(self, dest: Union[str, os.PathLike], *, history: bool = True) -> int:

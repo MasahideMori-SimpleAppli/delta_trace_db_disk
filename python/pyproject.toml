@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "delta-trace-db-disk"
-version = "0.11.4.post2"
+version = "0.11.4.post3"
 description = "A disk-based database that executes the same queries as delta-trace-db."
 readme = "README.md"
 requires-python = ">=3.12"

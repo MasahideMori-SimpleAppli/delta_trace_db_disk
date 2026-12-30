@@ -612,3 +612,159 @@ def test_kept_files_are_released(db, tmp_path):
     for _ in range(20):
         db.search_history(HistoryQuery("c", item_node=FieldEquals("a", 1), with_changes=True))
     assert count() <= n
+
+
+def test_undo_permissions_no_leak_or_bypass(db):
+    from delta_trace_db import EnumQueryType as T, Permission
+    add(db, {"ssn": "123-45-6789", "role": "user"}, target="secret")
+    assert db.execute_query(B.update(target="secret", query_node=FieldEquals("id", 0),
+                                     override_data={"role": "admin"}, cause=cause("promote", "root")).build()).is_success
+    assert db.execute_query(B.update(target="secret", query_node=FieldEquals("id", 0),
+                                     override_data={"role": "owner"}, cause=cause("owner-change", "root")).build()).is_success
+    # 権限ゼロで衝突コミットの取り消しを試みても、要素や原因が漏れない
+    r = db.undo(UndoQuery(2), collection_permissions={}, allow_history=True)
+    assert not r.is_success and r.error_message == "Operation not permitted." and r.conflicts == []
+    assert "123-45-6789" not in json.dumps(r.to_dict()) and "secret" not in json.dumps(r.to_dict())
+    # 全体変更（clear）の衝突も漏れない
+    assert db.execute_query(B.clear(target="secret", cause=cause("wipe", "root")).build()).is_success
+    add(db, {"ssn": "999"}, target="secret")
+    r = db.undo(UndoQuery(4), collection_permissions={}, allow_history=True)
+    assert not r.is_success and r.error_message == "Operation not permitted." and r.conflicts == []
+    # 空コレクション作成の取り消しで、権限なしに drop できない
+    db.execute_query(B.add(target="empty_col", raw_add_data=[], must_affect_at_least_one=False).build())
+    c_empty = db.commit_id
+    assert not db.undo(UndoQuery(c_empty), collection_permissions={}, allow_history=True).is_success
+    assert "empty_col" in db.collection_names
+    # removeCollection 権限なしでは、作成コミットの取り消しでコレクションを削除できない
+    add(db, {"k": 1}, target="owned")
+    c_owned = db.commit_id
+    no_rm = {"owned": Permission([T.search, T.delete])}
+    assert not db.undo(UndoQuery(c_owned), collection_permissions=no_rm, allow_history=True).is_success
+    assert "owned" in db.collection_names
+    with_rm = {"owned": Permission([T.search, T.delete, T.removeCollection])}
+    assert db.undo(UndoQuery(c_owned), collection_permissions=with_rm, allow_history=True).is_success
+    assert "owned" not in db.collection_names
+    # 空コレクションの clear(reset_serial=True) 取り消しで、権限なしに連番を変えられない
+    add(db, {"k": 1}, target="ser")
+    assert db.execute_query(B.delete(target="ser", query_node=FieldEquals("k", 1)).build()).is_success
+    assert db.execute_query(B.clear(target="ser", reset_serial=True, must_affect_at_least_one=False).build()).is_success
+    c_clear = db.commit_id
+    assert db.collection_to_dict("ser")["serialNum"] == 0
+    assert not db.undo(UndoQuery(c_clear), collection_permissions={"ser": Permission([T.search])}, allow_history=True).is_success
+    assert db.collection_to_dict("ser")["serialNum"] == 0
+
+
+def test_history_permissions_no_cross_collection_leak(db):
+    from delta_trace_db import EnumQueryType as T, Permission
+    db.execute_query_object(TransactionQuery([
+        B.add(target="secret", raw_add_data=[{"v": 1}], cause=cause("TOP_SECRET_WHY", "admin")).build(),
+        B.add(target="public", raw_add_data=[{"v": 2}]).build(),
+    ]))
+    perms = {"public": Permission([T.search])}
+    # secret 側の Cause を検索オラクルとしてヒットさせない
+    r = db.search_history(HistoryQuery("public", text="TOP_SECRET_WHY"), perms, allow_history=True)
+    assert r.is_success and r.commits == []
+    r = db.search_history(HistoryQuery("public"), perms, allow_history=True)
+    assert r.is_success and len(r.commits) == 1
+    assert "TOP_SECRET_WHY" not in json.dumps(r.to_dict()) and "secret" not in json.dumps(r.to_dict())
+    # copyCollection で secret から複製した先を調べても、コピー元名が漏れない
+    db.execute_query(B.copy_collection(target="secret", copy_to="pub_copy").build())
+    r = db.search_history(HistoryQuery("pub_copy"), {"pub_copy": Permission([T.search])}, allow_history=True)
+    assert r.is_success and "secret" not in json.dumps(r.to_dict())
+
+
+def test_history_tracker_multi_op_transactions(db):
+    # 1) 未存在コレクションに add(不一致) + update(一致) を1トランザクションで実行
+    db.execute_query_object(TransactionQuery([
+        B.add(target="orders", raw_add_data=[{"id": 1, "status": "draft"}]).build(),
+        B.update(target="orders", query_node=FieldEquals("id", 1), override_data={"status": "paid"}).build(),
+    ]))
+    r = db.search_history(HistoryQuery("orders", item_node=FieldEquals("status", "paid"), with_changes=True))
+    assert r.is_success and len(r.commits) == 1
+    assert r.commits[0]["changes"][0]["before"] is None
+    assert r.commits[0]["changes"][0]["after"]["status"] == "paid"
+    # 2) 大要素への patch(一致) + delete を1トランザクションで実行
+    add(db, {"status": "draft", "tags": ["a"], "pad": "x" * 5000}, target="big")
+    assert db.execute_query_object(TransactionQuery([
+        B.patch("big", FieldEquals("id", 0), [FieldUpdate(F.set_, "status", "paid")]).build(),
+        B.delete(target="big", query_node=FieldEquals("id", 0)).build(),
+    ])).is_success
+    r = db.search_history(HistoryQuery("big", item_node=FieldEquals("status", "paid"), with_changes=True))
+    assert r.is_success and len(r.commits) == 1 and r.commits[0]["changes"][0]["after"] is None
+    # 3) 大要素への2回 patch で二重適用されない
+    add(db, {"status": "draft", "tags": ["a"], "pad": "y" * 5000}, target="big2")
+    assert db.execute_query_object(TransactionQuery([
+        B.patch("big2", FieldEquals("id", 0), [FieldUpdate(F.set_, "status", "paid")]).build(),
+        B.patch("big2", FieldEquals("id", 0), [FieldUpdate(F.append_, "tags", values=["b"])]).build(),
+    ])).is_success
+    r = db.search_history(HistoryQuery("big2", item_node=FieldEquals("status", "paid"), with_changes=True))
+    assert r.is_success and len(r.commits) == 1
+    assert r.commits[0]["changes"][0]["after"]["tags"] == ["a", "b"]
+
+
+def test_dry_run_and_patch_do_not_corrupt_grown_or_share_nested(tmp_path):
+    import threading
+    from delta_trace_db import DryRunQuery
+    with DeltaTraceDiskDatabase(tmp_path / "db", compaction="manual") as db:
+        add(db, {"nested": {"x": 1}, "v": 0, "pad": "a" * 5000}, target="a")
+        # Grown を作り、別コレクションへ複製して同じ Grown を共有させる
+        assert db.execute_query(B.patch("a", FieldEquals("id", 0), [FieldUpdate(F.set_, "v", 1)]).build()).is_success
+        assert db.execute_query(B.copy_collection(target="a", copy_to="b").build()).is_success
+        # puts 経路へ落ちる大きな patch で return_data=True の戻り値を書き換えても b に影響しない
+        r = db.execute_query(B.patch("a", FieldEquals("id", 0), [FieldUpdate(F.set_, "pad", "b" * 5000)], return_data=True).build())
+        assert r.is_success
+        r.result[0]["nested"]["x"] = 999
+        assert data(db, "b")[0]["nested"]["x"] == 1
+        # dry_run と本番 patch の並行実行で dry_run の変更が本番に混入しない
+        assert db.execute_query(B.patch("a", FieldEquals("id", 0), [FieldUpdate(F.set_, "v", 2)]).build()).is_success
+        stop = threading.Event()
+        dry_q = DryRunQuery(B.patch("a", FieldEquals("id", 0), [FieldUpdate(F.set_, "dry_leak", True)]).build())
+
+        def runner():
+            while not stop.is_set():
+                db.execute_dry_run(dry_q)
+
+        t = threading.Thread(target=runner)
+        t.start()
+        try:
+            for i in range(3, 40):
+                assert db.execute_query(B.patch("a", FieldEquals("id", 0), [FieldUpdate(F.set_, "v", i)]).build()).is_success
+        finally:
+            stop.set()
+            t.join()
+        got = data(db, "a")[0]
+        assert "dry_leak" not in got and got["v"] == 39
+
+
+def test_crafted_dtx_and_query_edge_cases(tmp_path):
+    import os
+    import struct
+    import zlib
+    from delta_trace_db_disk import _format as fmt, _logindex
+    with DeltaTraceDiskDatabase(tmp_path / "db", compaction="manual") as db:
+        add(db, {"k": 1}, target="c")
+        db.compact()
+        # 1) 巨大な展開になる細工された .dtx（zlib ボム）は破棄され、ログから正しく読める
+        bomb = zlib.compress(bytes(50 << 20))
+        head = fmt.encode_json({"first": 1, "size": os.path.getsize(tmp_path / "db" / "log-00000001.dtl"),
+                                "ops": 1, "undos": [], "frames": [0, len(bomb)], "starts": [0, len(bomb)], "names": {}})
+        body = head + bomb
+        raw = _logindex._HEAD.pack(_logindex.MAGIC, _logindex._crc(len(head), body), len(head)) + body
+        (tmp_path / "db" / "log-00000001.dtx").write_bytes(raw)
+        assert _logindex.LogIndex.load(str(tmp_path / "db" / "log-00000001.dtx"),
+                                       os.path.getsize(tmp_path / "db" / "log-00000001.dtl")) is None
+        r = db.search_history(HistoryQuery("c"))
+        assert r.is_success and len(r.commits) == 1
+        # 2) DB フォルダ内に無関係な log-*.dtl があっても compact / stats が落ちない
+        (tmp_path / "db" / "log-bad.dtl").write_bytes(b"")
+        db.compact()
+        assert db.stats()["commit_id"] == 1
+        # 3) 巨大な limit でも OverflowError にならない
+        r = db.search_history(HistoryQuery("c", item_node=FieldEquals("k", 1), limit=10**30))
+        assert r.is_success and len(r.commits) == 1
+    # 4) HistoryQuery の日付範囲外と max_changes=None は ValueError
+    with pytest.raises(ValueError):
+        HistoryQuery.from_dict({"since": "0001-01-01T00:00:00+09:00"})
+    with pytest.raises(ValueError):
+        HistoryQuery(max_changes=None)
+

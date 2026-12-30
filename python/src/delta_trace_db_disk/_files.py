@@ -218,11 +218,17 @@ class ReadFile:
         """先頭から size バイトまでの分が、ファイルの中で占める大きさ。"""
         return size
 
+    def close(self) -> None:
+        fd = getattr(self, "fd", -1)
+        if fd >= 0:
+            self.fd = -1
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
     def __del__(self):
-        try:
-            os.close(self.fd)
-        except (OSError, AttributeError):
-            pass
+        self.close()
 
 
 class _PosixLock:

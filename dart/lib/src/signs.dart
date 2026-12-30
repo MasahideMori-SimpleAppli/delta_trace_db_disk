@@ -16,6 +16,7 @@ import 'format.dart';
 
 final Uint8List _magic = ascii.encode("DTDBTXT2");
 const int _head = 16; // 塊の位置, 大きさ, CRC
+const int _maxMark = 1 << 15; // 1つの印の大きさの上限（signBits ~/ 8）
 const int _limit = 256 << 20; // メモリに持つ印の大きさの上限。超えたら、それ以上は作らない
 
 Uint8List _record(int off, Uint8List mark) {
@@ -55,13 +56,15 @@ class Signs {
     int pos = b.length >= 8 && indexOf(b, _magic) == 0 ? 8 : 0;
     while (pos > 0 && pos + _head <= b.length) {
       final int off = u64(b, pos), n = u32(b, pos + 8);
-      if (n == 0 || n & (n - 1) != 0 || pos + _head + n > b.length) break;
+      if (n == 0 || n > _maxMark || n & (n - 1) != 0 || pos + _head + n > b.length) break;
       final mark = Uint8List.sublistView(b, pos + _head, pos + _head + n);
       final int crc = crc32(
         mark,
         crc32(Uint8List.sublistView(b, pos, pos + 12)),
       );
       if (crc != u32(b, pos + 12)) break;
+      final prev = d[off];
+      if (prev != null) size -= prev.length;
       d[off] = mark;
       size += n;
       pos += _head + n;

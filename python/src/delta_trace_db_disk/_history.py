@@ -91,7 +91,9 @@ class Info:
         return op[0] == "back" or op[0] == "put" and type(op[2]) is int and not (
             k < len(self.queries) and self.queries[k]["type"] in REPLACE)
 
-    def causes(self) -> List[Dict[str, Any]]:
+    def causes(self, target: Optional[str] = None) -> List[Dict[str, Any]]:
+        if target is not None and "queries" in (self.meta.get("q") or {}):
+            return [q["cause"] for q in self.queries if q.get("target") == target and q.get("cause")]
         own = self.meta.get("cause")
         return ([own] if own else []) + [q["cause"] for q in self.queries if q.get("cause")]
 
@@ -121,8 +123,8 @@ class Info:
                 o["copyOf"] = op[1]
         return list(out.values())
 
-    def entry(self) -> Dict[str, Any]:
-        causes = self.causes()
+    def entry(self, target: Optional[str] = None) -> Dict[str, Any]:
+        causes = self.causes(target)
         d: Dict[str, Any] = {"commitId": self.id, "time": self.at, "kind": self.kind, "operations": self.operations(),
                              "cause": causes[0] if causes else None}
         if self.undo_of is not None:
@@ -161,11 +163,14 @@ class Past:
         self.bases, logs, self.latest = engine.history_files()
         self.oldest: int = self.bases[0][0]["commit"]
         # 確定の無いログは除く
-        self.logs = [(x, *y) for y in logs if (x := self._first(y[1])) is not None]  # (最初の確定, ログの番号, ファイル, 大きさ)
+        self.logs = [(x, *y) for y in logs if y[2] > len(fmt.LOG_HEADER) and (x := self._first(y[1], y[2])) is not None]
 
     @staticmethod
-    def _first(f) -> Optional[int]:
-        b = f.read(len(fmt.LOG_HEADER) + fmt.FRAME.size + 4, 40)
+    def _first(f, size: int) -> Optional[int]:
+        start = len(fmt.LOG_HEADER) + fmt.FRAME.size + 4
+        if size <= start:
+            return None
+        b = f.read(start, min(40, size - start))
         if not b:
             return None
         m = _ID.match(b)
@@ -393,7 +398,7 @@ class _ItemTracker:
             if name == self.q.target:
                 before.setdefault((gen, s), self.alive[name].get(s, old))
 
-        for k, op, f, at in info.ops():
+        for idx, (k, op, f, at) in enumerate(info.ops()):
             t, name = op[0], _name(op)
             if name not in self.names:
                 continue
@@ -401,7 +406,7 @@ class _ItemTracker:
             if t in ("put", "back"):
                 seqs = range(op[2], op[2] + len(op[3])) if type(op[2]) is int else op[2]
                 data = f.read(at, sum(op[3]))
-                if self.must is not None and self.must not in data and (type(seqs) is range or not rows):
+                if self.must is not None and self.must not in data and (t == "put" and info.adds(k, op) or not rows):
                     continue
                 i = 0
                 for s, n in zip(seqs, op[3]):
@@ -424,8 +429,8 @@ class _ItemTracker:
                         if rows[s] is not None:
                             rows[s] = apply_edits(decode_item(encode_row(rows[s])), e)
                     elif self.tops is None or any(x[0][0] in self.tops for x in e):
-                        d = self.after(info, name, s)  # 変わった所だけでは、条件に合うかどうかが分からない
-                        if self.match(d):
+                        d = self.after(info, name, s, idx)  # 変わった所だけでは、条件に合うかどうかが分からない
+                        if d is not None and self.match(d):
                             touch(name, s, UNKNOWN)
                             rows[s] = d
             elif t == "del":
@@ -454,17 +459,41 @@ class _ItemTracker:
         return [x for x in done if x[0] is not None or x[1] is not None]
 
 
-    def after(self, info: Info, name: str, seq: int) -> Dict[str, Any]:
+    def after(self, info: Info, name: str, seq: int, stop: int) -> Optional[Dict[str, Any]]:
         try:
-            _, c = self.past.around(name, [seq], info.id)
+            a, _ = self.past.around(name, [seq], info.id)
         except _Slow:
-            _, cols = states_of(self.past, info, {name})
-            c = cols[name]
-        return read(c, [seq])[seq]
+            a = states_of(self.past, info, {name})[0].get(name)
+        d = read(a, [seq]).get(seq) if a is not None else None
+        for idx, (_, op, f, at) in enumerate(info.ops()):
+            if idx > stop:
+                break
+            if _name(op) != name:
+                continue
+            t = op[0]
+            if t in ("put", "back"):
+                seqs = range(op[2], op[2] + len(op[3])) if type(op[2]) is int else op[2]
+                if type(seqs) is range:
+                    if seqs.start <= seq < seqs.stop:
+                        j = seq - seqs.start
+                        d = decode_item(f.read(at + sum(op[3][:j]), op[3][j]))
+                elif seq in seqs:
+                    j = seqs.index(seq)
+                    d = decode_item(f.read(at + sum(op[3][:j]), op[3][j]))
+            elif t == "edit":
+                if seq in op[2] and d is not None:
+                    j = op[2].index(seq)
+                    d = apply_edits(decode_item(encode_row(d)), decode_values(f.read(at + sum(op[3][:j]), op[3][j])))
+            elif t == "del":
+                if seq in op[2]:
+                    d = None
+            elif t in ("clear", "drop", "new"):
+                d = None
+        return d
 
     def commits(self, i: int) -> Optional[Iterator[int]]:
         """i 番目のログで、feed する必要がある確定。全てなら None"""
-        if self.must is None or len(self.names) > 1:
+        if self.must is None or len(self.must) > (1 << 20) or len(self.names) > 1:
             return None
         return self._commits(i, self.past.index(i))
 
@@ -516,11 +545,11 @@ class _ItemTracker:
                 follow(c)
 
 
-def search(engine, q: HistoryQuery) -> HistoryResult:
+def search(engine, q: HistoryQuery, only_target: Optional[str] = None) -> HistoryResult:
     names = {q.target}
     while True:
         try:
-            return _search(engine, q, names)
+            return _search(engine, q, names, only_target)
         except _More as e:
             names.add(e.name)
 
@@ -545,13 +574,13 @@ def _word_filter(w: _text.Word) -> Optional[Callable[[bytes, bytes], bool]]:
     return (lambda raw, low: b in raw) if _KANJI.fullmatch(t) else None
 
 
-def _search(engine, q: HistoryQuery, names: Set[str]) -> HistoryResult:
+def _search(engine, q: HistoryQuery, names: Set[str], only_target: Optional[str] = None) -> HistoryResult:
     if q.text and (error := _text.too_long(q.text)):
         return HistoryResult(False, [], error_message=error)
     past = Past(engine)
     done = past.oldest
     tracker = _ItemTracker(q, names, past) if q.item_node is not None else None
-    want = None if q.limit is None else q.limit + 1
+    want = None if q.limit is None else min(q.limit, max(past.latest - done, 0)) + 1
     words = [w for w in _text.words(q.text) if not w.phrase] if q.text else []
     if q.text and not words:
         return HistoryResult(False, [], error_message="text has no words to look for.")
@@ -581,7 +610,7 @@ def _search(engine, q: HistoryQuery, names: Set[str]) -> HistoryResult:
             return False
         if q.who is None and q.serial is None and not words:
             return True
-        for c in info.causes():
+        for c in info.causes(only_target):
             if q.who is not None and c["who"]["id"] != q.who:
                 continue
             if q.serial is not None and q.serial not in (c.get("serial"), c.get("chainParentSerial")):
@@ -644,9 +673,10 @@ def _search(engine, q: HistoryQuery, names: Set[str]) -> HistoryResult:
     for info, items in found if q.with_changes else ():
         seqs = [s for b, _, s in items or () if b is UNKNOWN]
         if seqs:
-            old[info.id] = read(states_of(past, info, {q.target})[0][q.target], seqs)
+            col = states_of(past, info, {q.target})[0].get(q.target)
+            old[info.id] = read(col, seqs) if col is not None else {}
     for info, items in found:
-        d = info.entry()
+        d = info.entry(only_target)
         if info.id in undone:
             d["undoneBy"] = undone[info.id]
         if q.with_changes:
@@ -860,6 +890,14 @@ def _undo(engine, q: UndoQuery, allowed, changed: List[str]) -> UndoResult:
     if n <= oldest:
         raise _Refused(f"Commit {n} cannot be undone, because the history up to commit {oldest} has been purged.")
     info = past.info(n)
+    names = info.names()
+
+    def need(name: str, what: str) -> None:
+        if not allowed(name, what):
+            raise _Refused("Operation not permitted.")
+
+    for name in names:
+        need(name, "search")
     undone = _undone(past.undos(n))
     if n in undone:
         raise _Refused(f"Commit {n} has already been undone by commit {undone[n]}.")
@@ -875,19 +913,14 @@ def _undo(engine, q: UndoQuery, allowed, changed: List[str]) -> UndoResult:
     def conflict(name: str, by: Optional[int], item=None, fields=None) -> Dict[str, Any]:
         i = past.info(by) if by else None
         d = {"target": name, "commitId": by, "time": i.at if i else None,
-             "cause": (i.causes() or [None])[0] if i else None, "item": item}
+             "cause": (i.causes(name) or [None])[0] if i else None, "item": item}
         return {**d, "fields": fields} if fields else d
 
-    names = info.names()
     whole = {x for x in names if info.whole(x)}
     blocked: List[Dict[str, Any]] = []
     before, after = states_of(past, info, set(names))
     conflicts: List[Tuple[str, int, Any, Any]] = []  # (名前, 番号, 今の中身, 重なった項目)
     report: List[Dict[str, Any]] = []
-
-    def need(name: str, what: str) -> None:
-        if not allowed(name, what):
-            raise _Refused("Operation not permitted.")
 
     def run(tx):
         settled = set()
@@ -965,9 +998,11 @@ def _undo(engine, q: UndoQuery, allowed, changed: List[str]) -> UndoResult:
                     count["added"] += len(backs)
                 c = tx.col(name)
                 if name in whole and a.serial > c.serial:  # 連番は、clear で 0 に戻していたときだけ元に戻す
+                    need(name, "add")
                     tx.do("serial", name, a.serial)
                 gone = a is None and unchanged and c.length == 0
                 if gone:  # この確定が作り、他に使われていない
+                    need(name, "removeCollection")
                     tx.do("drop", name)
             if count["added"] or count["updated"] or count["deleted"] or name in whole or gone:
                 report.append(count)

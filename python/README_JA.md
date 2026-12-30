@@ -141,8 +141,9 @@ if not r.is_success:
 db.execute_query_object(json_from_client, collection_permissions=permissions, allow_history=True)
 ```
 
-**取り消しの `cause` には、特定のコレクションの機密を書かないでください。** 複数のコレクションを変えたトランザクションを取り消すと、
+**取り消し、`copyCollection`、`merge` の `cause` には、特定のコレクションの機密を書かないでください。** 複数のコレクションを変えたトランザクションを取り消すと、
 その `cause` は、変えた全てのコレクションの履歴に出ます。履歴を許可した人なら、一部のコレクションの権限しかなくても読めます。
+`copyCollection` と `merge` の `cause` も、作ったコレクションの履歴に出るので、元のコレクションの権限が無い人にも読めます。
 
 インメモリ版のパッケージだけを使うクライアントにはクラスが無いので、JSON を自分で作って送ります。省いた項目は既定値になります。
 `itemNode` と `cause` には、`delta_trace_db` の条件と `Cause` を `to_dict()`（Dart では `toDict()`）したものを、そのまま入れられます。

@@ -1,6 +1,6 @@
 ---
 name: delta-trace-db-disk-dart
-description: Use this skill when Dart or Flutter code uses delta_trace_db_disk (DeltaTraceDiskDatabase, HistoryQuery, UndoQuery), the disk-based version of DeltaTraceDB. It points to the skill of delta_trace_db, which has the instructions, and adds one rule about UndoQuery.
+description: Use this skill when Dart or Flutter code uses delta_trace_db_disk (DeltaTraceDiskDatabase, HistoryQuery, UndoQuery), the disk-based version of DeltaTraceDB. It points to the skill of delta_trace_db, which has the instructions, and adds one rule about what to write in cause.
 ---
 
 # delta_trace_db_disk (Dart)
@@ -15,3 +15,5 @@ One rule that is not in that skill:
 
 - Do not write confidential information of a collection in the `cause` of an `UndoQuery`. If the undone commit changed two or
   more collections, the `cause` is shown in the history of each of them, also to users who are only permitted to read one.
+  The same applies to `copyCollection` and `merge`: their `cause` is shown in the history of the new collection, also to users
+  who are not permitted to read the source collections.

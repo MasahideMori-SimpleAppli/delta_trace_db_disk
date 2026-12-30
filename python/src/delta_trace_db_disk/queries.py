@@ -57,9 +57,13 @@ class HistoryQuery(CloneableFile):
     """
     (en) Searches the history: who changed what, when and why. The conditions are combined with AND.
     The result is a HistoryResult.
+    With permissions, the cause of copyCollection and merge is also shown to users who are not permitted to read the
+    source collections. Do not write confidential information of a collection in it.
 
     (ja) 誰が、いつ、何を、なぜ変えたかを、履歴から探します。条件は全て満たすものを探します。
     結果は HistoryResult です。
+    権限を指定しても、copyCollection と merge の cause は、元のコレクションの権限が無い人にも見えます。
+    特定のコレクションの機密は書かないでください。
     """
     class_name = "HistoryQuery"
     version = "1"

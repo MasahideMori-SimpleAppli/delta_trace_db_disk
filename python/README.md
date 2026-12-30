@@ -76,6 +76,8 @@ r = db.execute_dry_run(DryRunQuery(query))   # what would change. Nothing is cha
   only executed with `execute_query_object(q, permissions, allow_history=True)`.
 - Do not write confidential information of a collection in the `cause` of an `UndoQuery`. If the undone transaction changed two or
   more collections, the `cause` is shown in the history of each of them, also to users who are only permitted to read one.
+  The same applies to `copyCollection` and `merge`: their `cause` is shown in the history of the new collection, also to users
+  who are not permitted to read the source collections.
 - `HistoryQuery` and `UndoQuery` are only available in the disk-based version, which keeps the history in the database.
   `delta-trace-db` raises `ValueError` (`Unsupported query class`) for them. With `delta-trace-db`, the server saves the
   executed queries, as in the [server example](https://github.com/MasahideMori-SimpleAppli/delta_trace_db_py_server_example).

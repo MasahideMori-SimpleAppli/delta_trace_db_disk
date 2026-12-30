@@ -13,7 +13,7 @@ from delta_trace_db import *
 
 import encoding
 from delta_trace_db_disk import *
-from delta_trace_db_disk import _coded, _engine, _files, _query, _state
+from delta_trace_db_disk import _coded, _engine, _files, _format, _query, _state
 
 B = RawQueryBuilder
 
@@ -792,6 +792,33 @@ def test_newer_format_is_refused(path):
         f.write(b.replace(b"DTDBMAN1", b"DTDBMAN2", 1))
     with pytest.raises(UnsupportedFormatError):
         DeltaTraceDiskDatabase(path)
+
+
+@pytest.mark.parametrize("change", [
+    {"files": {"1": "../data-00000001-0a.dtc"}}, {"files": {"1": "/data-00000001-0a.dtc"}},
+    {"files": {"1": "data-00000001-0a.dtc\n"}}, {"files": {"1": 1}}, {"commit": "x/../../evil"}])
+def test_names_outside_the_directory_are_refused(change):
+    m = {"format": 1, "commit": 0, "files": {"1": "data-00000001-0a.dtc"}}
+    assert _format.decode_manifest(_format.encode_manifest(m)) == m
+    with pytest.raises(CorruptedError):
+        _format.decode_manifest(_format.encode_manifest({**m, **change}))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Making symbolic links needs a privilege on Windows.")
+def test_symbolic_links_are_refused(path, tmp_path):
+    victim = tmp_path / "victim"
+    for name in ("LOCK", "MANIFEST", "manifest.0.tmp", "MANIFEST.0.tmp",
+                 "savepoint-0.dts", "log-00000001.dtl", "data-00000001-0a.dtt"):
+        os.makedirs(path)
+        os.symlink("../victim", os.path.join(path, name))
+        with pytest.raises(DiskDatabaseError, match="symbolic link"):
+            DeltaTraceDiskDatabase(path)
+        assert os.listdir(path) == [name] and not victim.exists()
+        os.remove(os.path.join(path, name))
+        os.rmdir(path)
+    prepared(path)
+    os.symlink(path, tmp_path / "link")  # フォルダ自体はリンクでもよい
+    DeltaTraceDiskDatabase(tmp_path / "link").close()
 
 
 def test_disk_full_keeps_the_database_usable(path, monkeypatch):

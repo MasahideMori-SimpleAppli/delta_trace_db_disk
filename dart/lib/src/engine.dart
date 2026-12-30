@@ -30,6 +30,22 @@ final RegExp _temp = RegExp(
   r"^(MANIFEST\.[0-9a-f]+\.tmp|.*\.dtc\.tmp|.*\.dts\.tmp|.*\.dtx\.tmp)$",
 );
 
+/// 大文字と小文字を区別しないフォルダでは、違う書き方の名前でも同じファイルになる。
+final RegExp _own = RegExp(
+  "${_names.pattern}|${_temp.pattern}",
+  caseSensitive: false,
+  unicode: true,
+);
+
+/// 使うファイルがシンボリックリンクなら、エラーにする。細工されたリンクから、フォルダの外のファイルに書かないため。
+void _refuseLinks(String path) {
+  for (final n in linksIn(path)) {
+    if (_own.hasMatch(n)) {
+      throw DiskDatabaseException("$n must not be a symbolic link.");
+    }
+  }
+}
+
 String savepointName(int commit) => "savepoint-$commit.dts";
 
 final math.Random _random = math.Random.secure();
@@ -137,6 +153,7 @@ class Engine {
     } else if (!dir.existsSync()) {
       throw PathNotFoundException(path, OSError("The database does not exist"));
     }
+    _refuseLinks(dir.path); // LOCK もリンクの先に作られるので、ロックより前に確かめる
     final e = Engine._(
       dir.path,
       sync,

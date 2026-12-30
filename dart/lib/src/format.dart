@@ -22,6 +22,9 @@ const int formatVersion = 4; // 扱える形式の版
 const int firstFormat = 1;
 const Set<String> rowOps = {"put", "back", "edit"}; // 要素の部分を持つ操作
 
+/// データファイルの名前。フォルダの外を指す名前を受け付けないために確かめる。
+final RegExp _dataName = RegExp(r"^data-[0-9]{8}-[0-9a-f]+\.dtc$");
+
 const int maxColumns = 200; // 形式の一部ではない
 
 int u32(Uint8List b, int at) =>
@@ -198,6 +201,10 @@ Map<String, dynamic> decodeManifest(Uint8List b) {
     throw UnsupportedFormatException(
       "The database was made by a newer version.",
     );
+  }
+  final Iterable<dynamic> names = (m["files"] as Map<String, dynamic>).values;
+  if (names.any((n) => n is! String || !_dataName.hasMatch(n))) {
+    throw CorruptedException("MANIFEST is damaged.");
   }
   return m;
 }

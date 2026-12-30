@@ -43,10 +43,20 @@ String join(String dir, String name) => dir.endsWith(Platform.pathSeparator)
     ? "$dir$name"
     : "$dir${Platform.pathSeparator}$name";
 
+List<FileSystemEntity> _entriesIn(String dir) =>
+    retry(() => Directory(dir).listSync(followLinks: false));
+
+String _nameOf(FileSystemEntity e) =>
+    e.path.substring(e.path.lastIndexOf(Platform.pathSeparator) + 1);
+
 /// フォルダの中のファイルの名前。
 List<String> namesIn(String dir) => [
-  for (final e in retry(() => Directory(dir).listSync(followLinks: false)))
-    e.path.substring(e.path.lastIndexOf(Platform.pathSeparator) + 1),
+  for (final e in _entriesIn(dir)) _nameOf(e),
+];
+
+/// フォルダの中のシンボリックリンクの名前。
+List<String> linksIn(String dir) => [
+  for (final e in _entriesIn(dir).whereType<Link>()) _nameOf(e),
 ];
 
 bool exists(String path) => File(path).existsSync();

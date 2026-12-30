@@ -29,6 +29,7 @@ SMALL_ROWS = 32  # これより少ない要素は、列に分けず行のまま�
 KEY_PREFIX = 64  # 索引の見出しに持つ文字列の長さ
 
 _encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode
+_data_name = re.compile(r"data-[0-9]{8}-[0-9a-f]+\.dtc")  # フォルダの外を指す名前を受け付けないために確かめる
 _long_digits = re.compile(rb"[0-9]{19}")
 
 
@@ -201,6 +202,10 @@ def decode_manifest(b: bytes) -> Dict[str, Any]:
     m = decode_json(b[18:])
     if m["format"] > FORMAT_VERSION:
         raise UnsupportedFormatError("The database was made by a newer version.")
+    # commit も、復元の起点のファイル名になる
+    if type(m["commit"]) is not int or any(
+            type(n) is not str or not _data_name.fullmatch(n) for n in m["files"].values()):
+        raise CorruptedError("MANIFEST is damaged.")
     return m
 
 

@@ -617,6 +617,56 @@ void main() {
     expect(() => Db(path), throwsA(isA<UnsupportedFormatException>()));
   });
 
+  test("names outside the directory are refused", () {
+    Uint8List manifest(dynamic name) => format.encodeManifest({
+      "format": 1,
+      "files": {"1": name},
+    });
+    format.decodeManifest(manifest("data-00000001-0a.dtc"));
+    for (final name in [
+      "../data-00000001-0a.dtc",
+      "/data-00000001-0a.dtc",
+      "data-00000001-0a.dtc\n",
+      1,
+    ]) {
+      expect(
+        () => format.decodeManifest(manifest(name)),
+        throwsA(isA<CorruptedException>()),
+      );
+    }
+  });
+
+  test("symbolic links are refused", () {
+    for (final name in [
+      "LOCK",
+      "MANIFEST",
+      "manifest.0.tmp",
+      "MANIFEST.0.tmp",
+      "savepoint-0.dts",
+      "log-00000001.dtl",
+      "data-00000001-0a.dtt",
+    ]) {
+      Directory(path).createSync();
+      Link("$path/$name").createSync("../victim");
+      expect(
+        () => Db(path),
+        throwsA(
+          isA<DiskDatabaseException>().having(
+            (e) => e.message,
+            "message",
+            contains("symbolic link"),
+          ),
+        ),
+      );
+      expect(files.namesIn(path), [name]);
+      expect(File("$dir/victim").existsSync(), isFalse);
+      Directory(path).deleteSync(recursive: true);
+    }
+    prepared();
+    Link("$dir/link").createSync(path); // フォルダ自体はリンクでもよい
+    Db("$dir/link").close();
+  }, skip: Platform.isWindows ? "Making links needs a privilege" : false);
+
   test("a full disk keeps the database usable", () {
     bool full = false;
     final faults = Faults(

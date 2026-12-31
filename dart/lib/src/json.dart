@@ -11,6 +11,22 @@ final _decoder = const Utf8Decoder().fuse(const JsonDecoder());
 /// NaN と無限大を保存した印。値の中にこれが無ければ、変換しなくてよい。
 final Uint8List _mark = ascii.encode(r'"$float"');
 
+/// delta_trace_db の変換は、値の深さを100までに制限する。ログや履歴には、値の外側にも段があるので、その分を足した深さまで許す。
+/// 値そのものの深さは、保存する前に確かめている。
+const int _startDepth = -900;
+
+/// 値の中の NaN と無限大を、JSON に書ける形にした複製。
+dynamic markNonFinite(Object? v) =>
+    UtilNonFinite.encode(v, strict: false, depth: _startDepth);
+
+/// [markNonFinite] の逆。
+dynamic unmark(Object? v) => UtilNonFinite.decode(v, depth: _startDepth);
+
+/// マップの配列に対する [unmark]。一番外のマップは、必ずマップのまま残す。
+List<Map<String, dynamic>> unmarkItems(List<dynamic> v) => [
+  for (final d in v) UtilNonFinite.decodeMap(d, depth: _startDepth),
+];
+
 bool hasMark(Uint8List b) => indexOf(b, _mark) >= 0;
 
 /// [b] の中で、[part] が最初に現れる位置。無ければ -1
@@ -32,21 +48,21 @@ dynamic decodeJson(Uint8List b) => _decoder.convert(b);
 /// 1つの要素
 Map<String, dynamic> decodeItem(Uint8List b) {
   final Map<String, dynamic> v = decodeJson(b);
-  return hasMark(b) ? UtilNonFinite.decodeMap(v) : v;
+  return hasMark(b) ? UtilNonFinite.decodeMap(v, depth: _startDepth) : v;
 }
 
 /// 要素の配列
 List<Map<String, dynamic>> decodeItems(Uint8List b) {
   final List<dynamic> v = decodeJson(b);
   return hasMark(b)
-      ? [for (final d in v) UtilNonFinite.decodeMap(d)]
+      ? unmarkItems(v)
       : [for (final d in v) d as Map<String, dynamic>];
 }
 
 /// 値の配列
 List<dynamic> decodeValues(Uint8List b) {
   final List<dynamic> v = decodeJson(b);
-  return hasMark(b) ? UtilNonFinite.decode(v) : v;
+  return hasMark(b) ? unmark(v) : v;
 }
 
 Uint8List encodeJson(Object? v) => (JsonWriter()..value(v)).take();

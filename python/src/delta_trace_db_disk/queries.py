@@ -8,9 +8,10 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union, override
 
 from delta_trace_db import Cause, QueryExecutionResult, QueryFormatError
-from delta_trace_db.db.util_non_finite import UtilNonFinite
 from delta_trace_db.query.nodes.query_node import QueryNode
 from file_state_manager.cloneable_file import CloneableFile
+
+from delta_trace_db_disk._format import mark_non_finite, unmark_items
 
 
 # ---------------------------------------------------------------- 履歴
@@ -181,13 +182,13 @@ class HistoryResult(QueryExecutionResult):
 
     @classmethod
     def from_dict(cls, src: Dict[str, Any]) -> "HistoryResult":
-        return cls(src["isSuccess"], UtilNonFinite.decode_items(src["commits"]), src.get("hasMore", False),
+        return cls(src["isSuccess"], unmark_items(src["commits"]), src.get("hasMore", False),
                    src.get("errorMessage"))
 
     @override
     def to_dict(self) -> Dict[str, Any]:
         return {"className": self.class_name, "version": self.version, "isSuccess": self.is_success,
-                "commits": UtilNonFinite.encode(self.commits, strict=False), "hasMore": self.has_more,
+                "commits": mark_non_finite(self.commits), "hasMore": self.has_more,
                 "errorMessage": self.error_message}
 
     @override
@@ -276,14 +277,14 @@ class UndoResult(QueryExecutionResult):
     @classmethod
     def from_dict(cls, src: Dict[str, Any]) -> "UndoResult":
         return cls(src["isSuccess"], src.get("commitId"), src.get("changes"),
-                   UtilNonFinite.decode_items(src.get("conflicts")), src.get("conflictCount", 0),
+                   unmark_items(src.get("conflicts")), src.get("conflictCount", 0),
                    src.get("errorMessage"))
 
     @override
     def to_dict(self) -> Dict[str, Any]:
         return {"className": self.class_name, "version": self.version, "isSuccess": self.is_success,
                 "commitId": self.commit_id, "changes": self.changes,
-                "conflicts": UtilNonFinite.encode(self.conflicts, strict=False), "conflictCount": self.conflict_count,
+                "conflicts": mark_non_finite(self.conflicts), "conflictCount": self.conflict_count,
                 "errorMessage": self.error_message}
 
     @override

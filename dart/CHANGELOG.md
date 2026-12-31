@@ -1,3 +1,10 @@
+## 0.12.0
+
+* Updated `delta_trace_db` to 0.12.0. It has breaking changes: for example, values of a wrong kind and conditions nested more than 100 levels in queries in JSON are now refused. See its changelog. The file format has not changed.
+* Added `HistoryEntry.error`. If a query or a cause saved by an earlier version has a value that is now refused, `history()` no longer stops there: `query` or `cause` is null and `error` says why. Check it before executing the queries again.
+* Fixed `patch` storing data nested one level deeper than the limit.
+* Strings are now compared in the order of Unicode code points, as in the Python version. Indexes are now also used for `>`, `<`, `>=` and `<=` with strings that contain emoji and similar characters.
+
 ## 0.11.4+3
 
 * Fixed security problems in permission checks for `UndoQuery` and `HistoryQuery`: unauthorized callers can no longer obtain conflict item data or causes from restricted collections, drop collections or change serial numbers without the required permissions, or read cross-collection `cause` and source collection metadata. Undoing the commit that created a collection now needs the `removeCollection` permission if the undo removes the collection. The file format has not changed.

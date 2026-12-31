@@ -15,7 +15,7 @@ A disk-based database for servers that executes the same queries as
   continue a database made by the other.  
   → https://pub.dev/packages/delta_trace_db_disk
 
-`delta-trace-db` 0.11.4 (only the tested version) and Python 3.12 or later are required. It works on Windows, macOS and Linux.
+`delta-trace-db` 0.12.0 (only the tested version) and Python 3.12 or later are required. It works on Windows, macOS and Linux.
 
 ```sh
 pip install delta-trace-db-disk

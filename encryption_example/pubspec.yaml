@@ -6,7 +6,7 @@ environment:
   sdk: ^3.13.3
 
 dependencies:
-  delta_trace_db: ">=0.11.4 <0.11.5"
+  delta_trace_db: ">=0.12.0 <0.12.1"
   delta_trace_db_disk:
     path: ../dart
   webcrypto: ^0.6.4

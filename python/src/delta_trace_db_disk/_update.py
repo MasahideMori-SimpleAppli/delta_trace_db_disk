@@ -24,6 +24,10 @@ def apply_updates(item: Dict[str, Any], updates: List[FieldUpdate], copy) -> Tup
     for u in updates:
         t = u.type.name
         path = u.field.split(".")
+        # コレクションのリスト(0)と要素(1)の2階層も含めて深さを数える。
+        depth = len(path) + 1
+        if t not in ("remove_", "removeValues_") and depth > 100:
+            raise ValueError("Exceeded max allowed nesting depth")
         d = top
         for i, k in enumerate(path[:-1]):
             v = d.get(k)
@@ -41,7 +45,7 @@ def apply_updates(item: Dict[str, Any], updates: List[FieldUpdate], copy) -> Tup
             d = v
         if d is None:
             continue
-        k, depth = path[-1], len(path)
+        k = path[-1]
         v = d.get(k)
         if t == "remove_":
             if k in d:

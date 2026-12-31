@@ -31,6 +31,13 @@ String _kind(dynamic v) => switch (v) {
   for (final u in updates) {
     final EnumFieldUpdateType t = u.type;
     final List<String> path = u.field.split(".");
+    // コレクションのリスト(0)と要素(1)の2階層も含めて深さを数える。
+    final int depth = path.length + 1;
+    if (t != EnumFieldUpdateType.remove_ &&
+        t != EnumFieldUpdateType.removeValues_ &&
+        depth > 100) {
+      throw ArgumentError('Exceeded max allowed nesting depth');
+    }
     Map<String, dynamic> d = top;
     for (int i = 0; i < path.length - 1; i++) {
       final String k = path[i];
@@ -54,7 +61,6 @@ String _kind(dynamic v) => switch (v) {
       d = v;
     }
     final String k = path.last;
-    final int depth = path.length;
     final dynamic old = d[k];
     final dynamic v;
     switch (t) {

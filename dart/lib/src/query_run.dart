@@ -186,8 +186,6 @@ List<List<KeyRange>> _plans(QueryNode n, List<String> indexed) {
     ];
   }
   if (k == null) return [];
-  // 索引はコードポイント順、Dart の比較は UTF-16 の順。違いが出うる文字があれば、索引を使わない
-  if (k is String && k.codeUnits.any((c) => c >= 0xD800)) return [];
   final Object first = k is String ? "" : double.negativeInfinity;
   final Object last = k is String ? maxKey : double.infinity;
   final (lo, hi) = _around(k);
@@ -1389,6 +1387,7 @@ List<String>? usedSkipKeys(Query q) =>
 
 /// 警告のために調べる項目を、全て含む集まり。分からなければ null
 Fields _named(Query q) {
+  if (q.type == EnumQueryType.addCsv) return null; // CSV の列の名前は、変換するまで分からない
   final Fields out = _union([
     {
       ...?usedSkipKeys(q),

@@ -691,4 +691,52 @@ void main() {
       expect(db.collectionToDict("pb")!["data"][0]["nested"]["x"], 1);
     },
   );
+
+  // 要素の深さの上限に、履歴の結果の外側の段は数えない
+  test("the deepest data can be returned as history", () {
+    dynamic v = double.infinity;
+    for (int i = 0; i < 98; i++) {
+      v = <String, dynamic>{"d": v};
+    }
+    add(db, [
+      {"id": 1},
+    ]);
+    final u = db.executeQuery(
+      RawQueryBuilder.update(
+        target: "c",
+        queryNode: FieldEquals("id", 1),
+        overrideData: {"x": v},
+      ).build(),
+    );
+    expect(u.isSuccess, true);
+    final r = db.searchHistory(HistoryQuery(target: "c"));
+    final String json = jsonEncode(r.toDict());
+    expect(jsonEncode(HistoryResult.fromDict(jsonDecode(json)).toDict()), json);
+    expect(db.undo(UndoQuery(db.commitId)).toDict()["isSuccess"], true);
+  });
+
+  // 以前の版は、今の delta_trace_db が断る値を保存できた。その確定だけを error にして、続きを返す
+  test("history continues after a query that cannot be restored", () {
+    add(db, [
+      {"id": 1},
+    ]);
+    QueryNode node = FieldEquals("id", 1);
+    for (int i = 0; i < 101; i++) {
+      node = AndNode([node]);
+    }
+    final u = RawQueryBuilder.update(
+      target: "c",
+      queryNode: node,
+      overrideData: {"x": 1},
+    ).build();
+    expect(db.executeQuery(u).isSuccess, true);
+    add(db, [
+      {"id": 2},
+    ]);
+    final h = db.history().toList();
+    expect([for (final x in h) x.commitId], [1, 2, 3]);
+    expect([for (final x in h) x.query == null], [false, true, false]);
+    expect(h[1].error, contains("exceeded max allowed nesting depth"));
+    expect([h[0].error, h[2].error], [null, null]);
+  });
 }

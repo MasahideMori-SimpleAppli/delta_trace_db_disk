@@ -123,7 +123,7 @@ def test_a_dry_run_does_not_wait_for_a_change(db):
 # ---------------------------------------------------------------- 警告
 def test_a_wrong_query_with_warnings_does_not_leave_a_change_behind(db):
     q = {"className": "Query", "type": "add", "target": "users", "addData": [{"name": "a"}], "withWarnings": True,
-         "maskFields": 1, "limt": 1}
+         "maskFields": [1], "limt": 1}
     r = db.execute_query_object(q)
     assert r.is_success and db.commit_id == 1 and "limt" in [w["name"] for w in r.warnings]
     r = db.execute_query(B.update(target="users", query_node=FieldEquals("nmae", "a"), override_data={"x": 1},
@@ -201,3 +201,34 @@ def test_a_wrong_value_in_the_json_of_a_history_query(db, src, why):
     with pytest.raises(QueryFormatError) as e:
         db.execute_query_object(src)
     assert str(e.value) == why and db.commit_id == 1
+
+
+def test_the_deepest_data_can_be_returned_as_history(db):
+    """要素の深さの上限に、履歴の結果の外側の段は数えない。"""
+    v = float("inf")
+    for _ in range(98):
+        v = {"d": v}
+    add(db, [{"id": 1}])
+    assert db.execute_query(B.update("c", FieldEquals("id", 1), {"x": v}).build()).is_success
+    r = db.execute_query_object({"className": "HistoryQuery", "target": "c"})
+    src = json.dumps(r.to_dict())
+    assert json.dumps(HistoryResult.from_dict(json.loads(src)).to_dict()) == src
+    assert db.execute_query_object({"className": "UndoQuery", "commitId": db.commit_id}).to_dict()["isSuccess"]
+
+
+def test_history_continues_after_a_query_that_cannot_be_restored(db):
+    """以前の版は、今の delta_trace_db が断る値を保存できた。その確定だけを error にして、続きを返す。"""
+    add(db, [{"id": 1}])
+    q = B.add("c", [{"id": 2}]).build()
+    q.return_data = "false"
+    q.cause = Cause(who=Actor(EnumActorType.human, "u"), when=TemporalTrace(), what="w", why="y", from_="f")
+    assert db.execute_query(q).is_success
+    q = B.add("c", [{"id": 3}]).build()
+    q.cause = Cause(who=Actor(EnumActorType.human, 5), when=TemporalTrace(), what="w", why="y", from_="f")
+    assert db.execute_query(q).is_success
+    add(db, [{"id": 4}])
+    h = list(db.history())
+    assert [x.commit_id for x in h] == [1, 2, 3, 4] and [x.query is None for x in h] == [False, True, True, False]
+    assert h[1].cause.why == "y" and h[2].cause is None
+    assert [x.error for x in h] == [None, "QueryFormatError: Query.returnData: must be true or false.",
+                                    "QueryFormatError: Actor.id: must be a string.", None]

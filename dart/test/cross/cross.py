@@ -258,8 +258,6 @@ def main(kind, mode, driver, seed, seconds):
     cls = alternate if mode == "alternate" else Twin
     import random_queries
     random_queries.DeltaTraceDiskDatabase = cls
-    # 絵文字と全角文字の前後は、インメモリ版でも Python と Dart で違う（コードポイント順と UTF-16 順）
-    random_queries.VALUES[random_queries.VALUES.index("😀")] = "å"
     # int_ で比べるとき、64ビットを超える小数は、Dart では全て同じ整数になる
     random_queries.VALUES[random_queries.VALUES.index(1.7976931348623157e308)] = 1e300
     small_sizes = random_queries.small_sizes

@@ -16,7 +16,7 @@ applications and command line tools.
   → https://pypi.org/project/delta-trace-db-disk/
 - No other database or native library is needed.
 
-Dart 3.8.1 or later and `delta_trace_db` 0.11.4 (only the tested version) are required. It works on Windows, macOS and Linux.
+Dart 3.8.1 or later and `delta_trace_db` 0.12.0 (only the tested version) are required. It works on Windows, macOS and Linux.
 Android and iOS have not been tested. It does not work on the web.
 
 ```sh

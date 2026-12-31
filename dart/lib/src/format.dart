@@ -5,8 +5,6 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:delta_trace_db/src/db/util_non_finite.dart';
-
 import 'crc32.dart';
 import 'errors.dart';
 import 'files.dart';
@@ -636,7 +634,7 @@ class IndexRun {
   final List<Object?> heads;
 
   IndexRun(this.files, this.ref)
-    : heads = [for (final h in ref["heads"]) indexKey(UtilNonFinite.decode(h))];
+    : heads = [for (final h in ref["heads"]) indexKey(unmark(h))];
 
   int get n => ref["n"];
   List<dynamic> get blocks => ref["blocks"];

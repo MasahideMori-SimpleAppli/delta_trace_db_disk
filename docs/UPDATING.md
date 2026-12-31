@@ -6,6 +6,13 @@
 
 前の版で作ったデータベースは、そのまま開けます。`restore_to` は、当時の中身をそのまま復元します。
 
+### 0.11.4 から
+
+`delta-trace-db` 0.12.0 が要ります。ファイル形式は変わらず、検索、`HistoryQuery`、取り消し、`restore_to` も、そのまま使えます。
+
+以前の版が受け付けた、型の違う値（`"returnData": "false"` など）を含むクエリは、`history()` では復元できません。その確定の `query` は `None` になり、
+`HistoryEntry.error` に理由が入ります。`history()` のクエリを再実行しているときは、`error` を確かめてください。Dart版も同じです。
+
 ### 0.7.0 から
 
 `search_text` と `HistoryQuery` の `text` は、1000文字までになりました。超えると、クエリが失敗します。

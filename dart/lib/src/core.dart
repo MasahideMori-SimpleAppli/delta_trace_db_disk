@@ -69,6 +69,18 @@ class HistoryEntry {
   /// (ja) クエリ、または UndoQuery の Cause です。
   final Cause? cause;
 
+  /// (en) Why [query] or [cause] could not be restored, although the commit
+  /// has it. It is then null. This happens if the query was saved by an earlier
+  /// version and has a value that the current delta_trace_db refuses. Check
+  /// this before executing the queries again, or the change of this commit will
+  /// be missing.
+  ///
+  /// (ja) 確定に [query] や [cause] があるのに、復元できなかった理由です。その場合、
+  /// 復元できなかったものは null になります。以前の版が保存したクエリに、今の delta_trace_db
+  /// では使えない値があると起こります。クエリを再実行する前に確かめてください。
+  /// 確かめないと、この確定の変更が抜けます。
+  final String? error;
+
   HistoryEntry({
     required this.commitId,
     required this.time,
@@ -77,6 +89,7 @@ class HistoryEntry {
     this.queryVersion,
     this.undoOf,
     this.cause,
+    this.error,
   });
 }
 
@@ -542,23 +555,41 @@ class Core {
           final q = info.meta["q"];
           final bool multi = q != null && q["queries"] != null;
           final cause = info.causes().firstOrNull;
+          String? error;
+          // 以前の版が保存した、今の delta_trace_db が断る値があると、復元できない
+          T? restore<T>(T Function() f) {
+            try {
+              return f();
+            } catch (e) {
+              error ??= e.toString();
+              return null;
+            }
+          }
+
+          final Object? query = q == null
+              ? null
+              : restore<Object>(
+                  () => multi
+                      ? TransactionQuery(
+                          queries: [
+                            for (int k = 0; k < info.queries.length; k++)
+                              _full(info.queries[k], rows[k] ?? []),
+                          ],
+                        )
+                      : _full(q, rows[0] ?? []),
+                );
+          final Cause? restored = cause == null
+              ? null
+              : restore(() => Cause.fromDict(cause));
           return HistoryEntry(
             commitId: info.id,
             time: DateTime.parse(info.at),
-            query: q == null
-                ? null
-                : multi
-                ? TransactionQuery(
-                    queries: [
-                      for (int k = 0; k < info.queries.length; k++)
-                        _full(info.queries[k], rows[k] ?? []),
-                    ],
-                  )
-                : _full(q, rows[0] ?? []),
+            query: query,
             kind: info.kind,
             queryVersion: info.queries.firstOrNull?["version"],
             undoOf: info.undoOf,
-            cause: cause == null ? null : Cause.fromDict(cause),
+            cause: restored,
+            error: error,
           );
         }(),
     ];

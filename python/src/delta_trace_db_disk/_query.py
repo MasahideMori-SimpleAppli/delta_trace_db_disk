@@ -933,6 +933,8 @@ def _run(view, q: Query, changed: List[str]) -> QueryResult:
 # ---------------------------------------------------------------- 警告
 def _named(q: Query) -> Optional[Set[str]]:
     """警告のために調べる項目を、全て含む集まり。分からなければ None"""
+    if q.type is T.addCsv:
+        return None  # CSV の列の名前は、変換するまで分からない
     out = {*(q.skip_duplicate_keys or ()), *(q.match_keys or ()), *(q.text_fields or ()), *(q.mask_fields or ()),
            *(q.result_fields or ()), *(q.override_data or ()), *(q.template or ()), q.rename_before,
            *(u.field for u in q.updates or ()), *(k for d in q.add_data or () for k in d),

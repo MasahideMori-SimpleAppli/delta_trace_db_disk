@@ -4,8 +4,9 @@
 library;
 
 import 'package:delta_trace_db/delta_trace_db.dart';
-import 'package:delta_trace_db/src/db/util_non_finite.dart';
 import 'package:file_state_manager/file_state_manager.dart';
+
+import 'json.dart';
 
 final RegExp _timeZone = RegExp(r"([zZ]|[+-]\d\d(:?\d\d)?)$");
 
@@ -206,7 +207,7 @@ class HistoryResult extends QueryExecutionResult {
   /// * [src] : A dictionary made with toDict of this class.
   factory HistoryResult.fromDict(Map<String, dynamic> src) => HistoryResult(
     isSuccess: src["isSuccess"],
-    commits: UtilNonFinite.decodeItems(src["commits"]),
+    commits: unmarkItems(src["commits"]),
     hasMore: src["hasMore"] ?? false,
     errorMessage: src["errorMessage"],
   );
@@ -216,7 +217,7 @@ class HistoryResult extends QueryExecutionResult {
     "className": className,
     "version": version,
     "isSuccess": isSuccess,
-    "commits": UtilNonFinite.encode(commits, strict: false),
+    "commits": markNonFinite(commits),
     "hasMore": hasMore,
     "errorMessage": errorMessage,
   };
@@ -341,8 +342,8 @@ class UndoResult extends QueryExecutionResult {
   factory UndoResult.fromDict(Map<String, dynamic> src) => UndoResult(
     isSuccess: src["isSuccess"],
     commitId: src["commitId"],
-    changes: UtilNonFinite.decodeItems(src["changes"] ?? []),
-    conflicts: UtilNonFinite.decodeItems(src["conflicts"] ?? []),
+    changes: unmarkItems(src["changes"] ?? []),
+    conflicts: unmarkItems(src["conflicts"] ?? []),
     conflictCount: src["conflictCount"] ?? 0,
     errorMessage: src["errorMessage"],
   );
@@ -353,8 +354,8 @@ class UndoResult extends QueryExecutionResult {
     "version": version,
     "isSuccess": isSuccess,
     "commitId": commitId,
-    "changes": UtilNonFinite.encode(changes, strict: false),
-    "conflicts": UtilNonFinite.encode(conflicts, strict: false),
+    "changes": markNonFinite(changes),
+    "conflicts": markNonFinite(conflicts),
     "conflictCount": conflictCount,
     "errorMessage": errorMessage,
   };

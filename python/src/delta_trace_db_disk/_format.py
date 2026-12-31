@@ -45,6 +45,24 @@ def decode_json(b) -> Any:
 # NaN と無限大は、delta_trace_db の to_dict と同じ {"$float":"NaN"} の形で保存する。
 # ほとんどのデータには含まれないので、目印があるときだけ変換する。
 _MARK = b'"$float"'
+# delta_trace_db の変換は、値の深さを100までに制限する。ログや履歴には、値の外側にも段があるので、その分を足した深さまで許す。
+# 値そのものの深さは、保存する前に確かめている。
+_START_DEPTH = -900
+
+
+def mark_non_finite(v: Any) -> Any:
+    """値の中の NaN と無限大を、JSON に書ける形にした複製。"""
+    return UtilNonFinite.encode(v, strict=False, depth=_START_DEPTH)
+
+
+def unmark(v: Any) -> Any:
+    """mark_non_finite の逆。"""
+    return UtilNonFinite.decode(v, _START_DEPTH)
+
+
+def unmark_items(v: Any) -> Any:
+    """マップの配列に対する unmark。一番外のマップは、必ずマップのまま残す。配列でなければ、そのまま返す。"""
+    return [UtilNonFinite.decode_map(i, _START_DEPTH) for i in v] if isinstance(v, list) else v
 
 
 def has_mark(b: bytes) -> bool:
@@ -62,32 +80,32 @@ def is_finite(v: Any) -> bool:
 
 def to_jsonable(v: Any) -> Any:
     """値の中の NaN と無限大を、JSON に書ける形にする。無ければ v をそのまま返す。"""
-    return v if is_finite(v) else UtilNonFinite.encode(v, strict=False)
+    return v if is_finite(v) else mark_non_finite(v)
 
 
 def encode_value(v: Any) -> str:
     try:
         return _encoder(v)
     except ValueError:
-        return _encoder(UtilNonFinite.encode(v, strict=False))
+        return _encoder(mark_non_finite(v))
 
 
 def decode_item(b: bytes) -> Dict[str, Any]:
     """1つの要素"""
     v = decode_json(b)
-    return UtilNonFinite.decode_map(v) if _MARK in b else v
+    return UtilNonFinite.decode_map(v, _START_DEPTH) if _MARK in b else v
 
 
 def decode_items(b: bytes) -> List[Dict[str, Any]]:
     """要素の配列"""
     v = decode_json(b)
-    return UtilNonFinite.decode_items(v) if _MARK in b else v
+    return unmark_items(v) if _MARK in b else v
 
 
 def decode_values(b: bytes) -> List[Any]:
     """値の配列"""
     v = decode_json(b)
-    return UtilNonFinite.decode(v) if _MARK in b else v
+    return unmark(v) if _MARK in b else v
 
 
 def _check_int(v: Any) -> None:
@@ -400,7 +418,7 @@ class IndexRun:
     def __init__(self, files, ref: Dict[str, Any]):
         self.files = files
         self.ref = ref
-        self.heads = [index_key(UtilNonFinite.decode(h)) for h in ref["heads"]]
+        self.heads = [index_key(unmark(h)) for h in ref["heads"]]
 
     def load(self, i: int) -> Tuple[List[Tuple[int, Any]], List[int]]:
         fid, off, size, crc = self.ref["blocks"][i]

@@ -86,6 +86,11 @@ class HistoryEntry:
         The commit that this commit undid. query is None for such a commit.
     cause : Cause | None
         The Cause of the query, or that of the UndoQuery.
+    error : str | None
+        Why query or cause could not be restored, although the commit has it. It is
+        then None. This happens if the query was saved by an earlier version and has a
+        value that the current delta_trace_db refuses. Check this before executing the
+        queries again, or the change of this commit will be missing.
     """
     commit_id: int
     time: datetime
@@ -94,6 +99,7 @@ class HistoryEntry:
     query_version: Optional[str] = None
     undo_of: Optional[int] = None
     cause: Optional[Cause] = None
+    error: Optional[str] = None
 
 
 class DeltaTraceDiskDatabase:
@@ -735,10 +741,15 @@ class DeltaTraceDiskDatabase:
         (en) Returns the remaining history from the oldest commit.
         The queries can be executed again on the in-memory version.
         If query_version is lower than Query.version, the result may differ from that time.
+        A query saved by an earlier version cannot be restored if it has a value that the
+        current delta_trace_db refuses. For such a commit, query is None and error says why,
+        so check error before executing the queries again.
 
         (ja) 残っている履歴を、古い順に返します。
         クエリは、インメモリ版でそのまま再実行できます。
         query_version が今の Query.version より小さい場合、結果が当時と異なることがあります。
+        以前の版が保存した、今の delta_trace_db では使えない値を含むクエリは復元できません。
+        その確定では query が None になり、error に理由が入るので、再実行する前に確かめてください。
 
         Parameters
         ----------
@@ -754,6 +765,8 @@ class DeltaTraceDiskDatabase:
                 continue
             q = meta.get("q")
             query: Union[Query, TransactionQuery, None] = None
+            restored: Optional[Cause] = None
+            error = None
             version = None
             if q is not None:
                 multi = q["className"] == TransactionQuery.className
@@ -771,14 +784,19 @@ class DeltaTraceDiskDatabase:
                             for n in op[3]:
                                 rows.setdefault(k, []).append(decode_item(data[i:i + n]))
                                 i += n
-                if multi:
-                    query = TransactionQuery([self._full(d, rows.get(k, [])) for k, d in enumerate(q["queries"])])
-                else:
-                    query = self._full(q, rows.get(0, []))
+                try:
+                    query = (TransactionQuery([self._full(d, rows.get(k, [])) for k, d in enumerate(q["queries"])])
+                             if multi else self._full(q, rows.get(0, [])))
+                except Exception as e:  # 以前の版が保存した、今の delta_trace_db が断る値
+                    error = f"{type(e).__name__}: {e}"
             cause = meta.get("cause") or next(
                 (i["cause"] for i in (q or {}).get("queries", [q or {}]) if i.get("cause")), None)
+            try:
+                restored = Cause.from_dict(cause) if cause else None
+            except Exception as e:
+                error = error or f"{type(e).__name__}: {e}"
             yield HistoryEntry(meta["id"], datetime.fromisoformat(meta["at"]), query, meta.get("kind", "query"),
-                               version, meta.get("undo"), Cause.from_dict(cause) if cause else None)
+                               version, meta.get("undo"), restored, error)
 
     @staticmethod
     def _full(d: Dict[str, Any], rows: List[Dict[str, Any]]) -> Query:
